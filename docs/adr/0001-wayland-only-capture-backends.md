@@ -31,3 +31,7 @@ GNOME is the primary development and test target. KDE Plasma and the wlroots com
 - On GNOME, window capture shows the system's window picker, and the first full-screen capture shows a permission prompt.
 - Snapping the selection to window edges only works where the compositor shares window positions (Sway and Hyprland IPC).
 - X11-only users are not supported.
+- Update 2026-11-29: the [compositor experiments](../spikes/compositors.md) added three details:
+  - The same compositor offers different protocols to native and Flatpak builds (Sway hides capture from Flatpak apps), so backend selection must check what Tidepool is actually offered.
+  - Sway 1.11 offers no window capture source, so window capture there crops a full-screen capture using the window's position from Sway's IPC.
+  - KWin withholds restricted protocols, such as its window list, unless the app's launcher declares them in `X-KDE-Wayland-Interfaces`. Tidepool's launcher must declare the KDE protocols and D-Bus interfaces it uses.
