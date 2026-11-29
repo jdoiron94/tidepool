@@ -1,19 +1,121 @@
+mod capture;
+mod cli;
+mod runtime;
+mod selector;
 mod window;
 
+use std::{cell::Cell, rc::Rc};
+
 use adw::prelude::*;
+use clap::Parser as _;
 use gtk::{gio, glib};
 
-use crate::window::TidepoolWindow;
+use crate::{
+    cli::{CaptureMode, Cli, Command},
+    selector::CaptureOn,
+    window::TidepoolWindow,
+};
 
 const APP_ID: &str = "io.github.jdoiron94.Tidepool";
 
+/// State shared by command-line invocations handled in this process.
+#[derive(Default)]
+struct Invocations {
+    capturing: Cell<bool>,
+    /// The exit status for a command line run in this process rather than forwarded to it. GLib
+    /// fixes that status when the handler returns, before an async capture has finished.
+    local_status: Cell<Option<u8>>,
+}
+
 fn main() -> glib::ExitCode {
+    init_logging();
     gio::resources_register_include!("tidepool.gresource")
         .expect("failed to register bundled resources");
 
-    let app = adw::Application::builder().application_id(APP_ID).build();
-    app.connect_activate(|app| {
-        TidepoolWindow::new(app).present();
-    });
-    app.run()
+    // Command lines are handled by the primary instance, so a command run while Tidepool is
+    // already running is forwarded to it (ADR-0002).
+    let app = adw::Application::builder()
+        .application_id(APP_ID)
+        .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
+        .build();
+    let invocations = Rc::new(Invocations::default());
+
+    app.connect_activate(present_main_window);
+    app.connect_command_line(glib::clone!(
+        #[strong]
+        invocations,
+        move |app, cmdline| handle_command_line(app, cmdline, &invocations)
+    ));
+
+    let status = app.run();
+    match invocations.local_status.get() {
+        Some(local) => glib::ExitCode::from(local),
+        None => status,
+    }
+}
+
+fn init_logging() {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "tidepool=info,tidepool_capture=info,tidepool_core=info".into());
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .init();
+}
+
+fn present_main_window(app: &adw::Application) {
+    let window = app
+        .windows()
+        .into_iter()
+        .find_map(|window| window.downcast::<TidepoolWindow>().ok())
+        .unwrap_or_else(|| TidepoolWindow::new(app));
+    window.present();
+}
+
+fn handle_command_line(
+    app: &adw::Application,
+    cmdline: &gio::ApplicationCommandLine,
+    invocations: &Rc<Invocations>,
+) -> glib::ExitCode {
+    let cli = match Cli::try_parse_from(cmdline.arguments()) {
+        Ok(cli) => cli,
+        Err(err) => {
+            let message = err.render().to_string();
+            if err.use_stderr() {
+                cmdline.printerr_literal(&message);
+            } else {
+                cmdline.print_literal(&message);
+            }
+            return glib::ExitCode::from(u8::try_from(err.exit_code()).unwrap_or(2));
+        }
+    };
+
+    match cli.command {
+        None => {
+            app.activate();
+            glib::ExitCode::SUCCESS
+        }
+        Some(Command::Capture {
+            mode: CaptureMode::Region { confirm },
+        }) => {
+            if invocations.capturing.replace(true) {
+                cmdline.printerr_literal("tidepool: a capture is already in progress\n");
+                return glib::ExitCode::FAILURE;
+            }
+            let is_remote = cmdline.is_remote();
+            let invocations = invocations.clone();
+            let capture_on = if confirm {
+                CaptureOn::Enter
+            } else {
+                CaptureOn::Release
+            };
+            capture::run_for_command_line(app, cmdline, capture_on, move |status| {
+                invocations.capturing.set(false);
+                if !is_remote {
+                    invocations.local_status.set(Some(status));
+                }
+            });
+            glib::ExitCode::SUCCESS
+        }
+    }
 }

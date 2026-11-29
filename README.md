@@ -2,7 +2,7 @@
 
 A screenshot utility for Wayland desktops. Capture a region, a window or a whole screen, then save it, upload it to your preferred image hosts, or both, with the image or link copied to your clipboard.
 
-> **Status:** early development. The app currently opens an empty window.
+> **Status:** early development. Region capture works on GNOME through the desktop portal: select an area, and it's copied to the clipboard and saved to `~/Pictures/Tidepool`. Other capture modes, uploads, settings and hotkeys aren't built yet.
 
 ## Planned features
 
@@ -21,7 +21,7 @@ Tidepool is Wayland only. It targets GNOME, KDE Plasma, Sway and Hyprland.
 
 ## Building from source
 
-You need Rust 1.92 or later, GTK 4.18 or later, libadwaita 1.7 or later, and `blueprint-compiler`.
+You need Rust 1.92 or later, GLib 2.80 or later, GTK 4.18 or later, libadwaita 1.7 or later, and `blueprint-compiler`.
 
 On Ubuntu 26.04:
 
@@ -35,6 +35,20 @@ Then build and run:
 ```sh
 cargo run -p tidepool
 ```
+
+## Usage
+
+```sh
+tidepool capture region
+```
+
+This shows a frozen frame of every monitor. Drag to select an area: it's captured as soon as you release the mouse button. Press Esc to cancel.
+
+To adjust the selection before capturing it, add `--confirm`. The selection then stays up after you release the button. Drag inside it to move it, use the arrow keys to move it or Shift+arrow keys to resize it, and hold Ctrl for steps of 10. Press Enter or double-click the selection to capture it.
+
+The capture is copied to the clipboard and saved to `~/Pictures/Tidepool`, and the saved path is printed. Wayland apps serve what they copy themselves, so Tidepool keeps running in the background until something else is copied.
+
+Running `tidepool` again while it's already running forwards the command to the running instance. To bind region capture to a key on GNOME, add a custom shortcut in Settings › Keyboard › View and Customize Shortcuts that runs `tidepool capture region`.
 
 ## License
 

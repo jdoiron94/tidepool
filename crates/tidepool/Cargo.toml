@@ -1,6 +1,6 @@
 [package]
 name = "tidepool"
-description = "Screenshot utility for Wayland desktops"
+description = "Screenshots for Wayland"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,7 +10,16 @@ publish = false
 
 [dependencies]
 adw.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+gio.workspace = true
 gtk.workspace = true
+image.workspace = true
+tidepool-capture.workspace = true
+tidepool-core.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 
 [build-dependencies]
 glib-build-tools.workspace = true

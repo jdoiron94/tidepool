@@ -9,3 +9,12 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+ashpd.workspace = true
+image.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+tracing-subscriber.workspace = true

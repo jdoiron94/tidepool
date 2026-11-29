@@ -15,7 +15,7 @@ Wayland only, no X11 ([ADR-0001](adr/0001-wayland-only-capture-backends.md)).
 ### Capture
 
 - Capture modes: region, window, single monitor, all monitors
-- Region selection over a frozen frame, with a magnifier, live size readout and arrow-key nudging ([ADR-0004](adr/0004-frozen-frame-region-selection.md))
+- Region selection over a frozen frame, with a magnifier and live size readout ([ADR-0004](adr/0004-frozen-frame-region-selection.md)). By default the selection is captured when the mouse button is released; optionally it stays up to be moved, resized and nudged with the arrow keys until Enter is pressed
 - Snap the selection to window edges where the compositor shares window positions (Sway, Hyprland)
 - Repeat the last region
 - Delay timer
