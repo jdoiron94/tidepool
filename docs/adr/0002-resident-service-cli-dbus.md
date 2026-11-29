@@ -20,3 +20,4 @@ The same executable is also the CLI. A command such as `tidepool run region-uplo
 - Clipboard content stays available after the preview window closes.
 - Idle memory and CPU use must stay low because the service is always running.
 - **Needs a spike before the upload flow is built:** setting the clipboard after an upload finishes, when no Tidepool window has focus. Wayland compositors generally only accept clipboard changes from the focused client. The `ext-data-control-v1` protocol avoids this on wlroots and KDE; GNOME support has to be confirmed. Fallbacks are to keep the preview window focused until the URL is copied, or to offer Copy URL as a notification action.
+  - Update 2026-11-29: the [clipboard and focus experiments](../spikes/clipboard.md) confirmed that GNOME rejects clipboard writes without focus and offers no data-control protocol. The response is in [ADR-0009](0009-clipboard-writes-need-focus.md).

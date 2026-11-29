@@ -14,3 +14,4 @@ A record's status is Proposed, Accepted or Superseded. Accepted records are not 
 | [0006](0006-upload-fallback-chain.md) | Uploads use a prioritized fallback chain | Accepted |
 | [0007](0007-rust-gtk4-libadwaita.md) | Rust with GTK4 and libadwaita | Accepted |
 | [0008](0008-license-gpl-3-or-later.md) | License under GPL-3.0-or-later | Accepted |
+| [0009](0009-clipboard-writes-need-focus.md) | Copy to the clipboard only while a Tidepool window has focus | Accepted |
