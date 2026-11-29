@@ -1,0 +1,11 @@
+[package]
+name = "tidepool-core"
+description = "Workflows, config, history and upload providers for Tidepool"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]

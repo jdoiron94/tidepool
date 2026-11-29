@@ -1,0 +1,80 @@
+# Tidepool feature scope
+
+Tidepool is a GUI screenshot utility for Wayland desktops. This file lists what v1 includes and what is deliberately left out. The reasoning behind each choice is in [the decision records](adr/README.md).
+
+## Supported desktops
+
+- GNOME (primary development and test target)
+- KDE Plasma
+- wlroots-based compositors (Sway, Hyprland)
+
+Wayland only, no X11 ([ADR-0001](adr/0001-wayland-only-capture-backends.md)).
+
+## v1 features
+
+### Capture
+
+- Capture modes: region, window, single monitor, all monitors
+- Region selection over a frozen frame, with a magnifier, live size readout and arrow-key nudging ([ADR-0004](adr/0004-frozen-frame-region-selection.md))
+- Snap the selection to window edges where the compositor shares window positions (Sway, Hyprland)
+- Repeat the last region
+- Delay timer
+- Option to include or hide the cursor
+- On GNOME and KDE, window capture goes through the system window picker
+
+### Preview window
+
+- Shown after a capture when the workflow includes it
+- Actions: Save, Upload, Copy, Discard
+- No editing tools ([ADR-0005](adr/0005-no-editing-or-image-tools.md))
+
+### Saving
+
+- Output folder and filename templates, such as `{date}_{app}_{counter}`
+- PNG, JPEG or WebP, with a quality setting for lossy formats
+- Metadata stripped on save
+- Image copied to the clipboard after saving
+
+### Uploads
+
+See [ADR-0006](adr/0006-upload-fallback-chain.md).
+
+- Prioritized list of providers; if one fails, the next is tried
+- Per-provider timeout and retry count
+- Uploaded URL copied to the clipboard
+- Launch providers: custom HTTP uploader (with ShareX `.sxcu` import), S3-compatible storage, Imgur
+- Planned after launch: Catbox, SFTP
+- Credentials stored in the system keyring, never in the config file
+- Deletion links saved so uploads can be removed later
+
+### Hotkeys and workflows
+
+See [ADR-0003](adr/0003-hotkeys-run-workflows.md).
+
+- Each hotkey runs a workflow: a capture mode followed by after-capture steps (preview, save, upload, copy, notify)
+- Global hotkeys through the GlobalShortcuts portal where the desktop provides it
+- CLI commands to bind in the compositor config everywhere else
+
+### History and integration
+
+- History window: thumbnails, copy again, open, upload again, delete the remote copy
+- Desktop notifications with actions (Copy URL, Open, Delete)
+- Tray icon
+- CLI and D-Bus interface for scripting ([ADR-0002](adr/0002-resident-service-cli-dbus.md))
+
+### Project quality
+
+- Automated tests for capture backends and upload providers, with providers tested against a mock HTTP server
+- CI that lints, tests and builds the Flatpak on every pull request
+- Distribution through Flathub and the AUR
+- README with a demo GIF and a compositor support matrix
+
+## Out of scope
+
+- Image editing: annotations, redaction, cropping, undo/redo
+- OCR, QR and barcode decoding, color picker
+- Beautify effects: padding, backgrounds, shadows, rounded corners
+- Auto-redaction suggestions
+- Screen recording and GIFs
+- Scrolling capture
+- X11

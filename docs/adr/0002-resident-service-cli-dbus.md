@@ -1,0 +1,22 @@
+# 2. Resident background service controlled by CLI and D-Bus
+
+- Status: Accepted
+- Date: 2026-11-29
+
+## Context
+
+- On Wayland, the app that copied something to the clipboard must stay running to hand the data over. When it exits, the clipboard content is gone unless a clipboard manager kept a copy.
+- Captures triggered by a hotkey should start immediately. Launching a full GUI process for every capture adds noticeable delay.
+- On compositors without the GlobalShortcuts portal, such as Sway, the only way to trigger Tidepool from a key is to run a command.
+
+## Decision
+
+Tidepool runs as a single-instance background service, started at login through the Background portal's autostart request.
+
+The same executable is also the CLI. A command such as `tidepool run region-upload` forwards the request to the running instance over D-Bus, and D-Bus activation starts the service if it isn't running yet. The D-Bus interface is public and documented, so it can be scripted directly.
+
+## Consequences
+
+- Clipboard content stays available after the preview window closes.
+- Idle memory and CPU use must stay low because the service is always running.
+- **Needs a spike before the upload flow is built:** setting the clipboard after an upload finishes, when no Tidepool window has focus. Wayland compositors generally only accept clipboard changes from the focused client. The `ext-data-control-v1` protocol avoids this on wlroots and KDE; GNOME support has to be confirmed. Fallbacks are to keep the preview window focused until the URL is copied, or to offer Copy URL as a notification action.

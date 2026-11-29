@@ -1,0 +1,3 @@
+//! Workflows, configuration, history and upload providers for Tidepool.
+//!
+//! This crate has no GTK dependency, so it builds and tests quickly on its own.

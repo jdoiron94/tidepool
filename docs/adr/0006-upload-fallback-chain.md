@@ -1,0 +1,26 @@
+# 6. Uploads use a prioritized fallback chain
+
+- Status: Accepted
+- Date: 2026-11-29
+
+## Context
+
+Image hosts go down, rate-limit, change their terms or block regions. An upload that silently fails loses the user's screenshot and breaks the hotkey flow.
+
+## Decision
+
+- Users enable providers and put them in priority order. Tidepool tries each in turn with its own timeout and retry count, and the first success wins.
+- If every provider fails, Tidepool shows a notification with a Retry action. The image stays in history so nothing is lost, even when the workflow doesn't save locally.
+- Launch providers:
+  - Custom HTTP uploader with configurable request and response parsing, able to import ShareX `.sxcu` files
+  - S3-compatible storage (AWS S3, Cloudflare R2, Backblaze B2, MinIO)
+  - Imgur
+- Planned after launch: Catbox, SFTP.
+- Credentials are stored in the system keyring through the Secret Service API, or the Secret portal when sandboxed. The config file never holds secrets.
+- Each history entry stores the provider's deletion link or key, so uploads can be removed later.
+
+## Consequences
+
+- Providers share one interface: upload an image and get back a URL plus optional deletion info, with an optional delete operation.
+- Each provider is tested in CI against a mock HTTP server.
+- `.sxcu` import supports a documented subset of ShareX's request and response syntax, not all of it.

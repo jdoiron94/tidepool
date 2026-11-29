@@ -1,0 +1,16 @@
+# Architecture decision records
+
+Each record captures one decision: the context that forced it, what was decided, and what follows from it. Records use Michael Nygard's format (Context, Decision, Consequences).
+
+A record's status is Proposed, Accepted or Superseded. Accepted records are not rewritten; a change of mind gets a new record that supersedes the old one.
+
+| ADR | Decision | Status |
+| --- | --- | --- |
+| [0001](0001-wayland-only-capture-backends.md) | Wayland only, with a capture backend per compositor family | Accepted |
+| [0002](0002-resident-service-cli-dbus.md) | Resident background service controlled by CLI and D-Bus | Accepted |
+| [0003](0003-hotkeys-run-workflows.md) | Hotkeys run user-defined workflows | Accepted |
+| [0004](0004-frozen-frame-region-selection.md) | Region selection over a frozen frame | Accepted |
+| [0005](0005-no-editing-or-image-tools.md) | No image editing or extra image tools | Accepted |
+| [0006](0006-upload-fallback-chain.md) | Uploads use a prioritized fallback chain | Accepted |
+| [0007](0007-rust-gtk4-libadwaita.md) | Rust with GTK4 and libadwaita | Accepted |
+| [0008](0008-license-gpl-3-or-later.md) | License under GPL-3.0-or-later | Accepted |

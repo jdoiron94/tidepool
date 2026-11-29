@@ -1,0 +1,21 @@
+using Gtk 4.0;
+using Adw 1;
+
+translation-domain "tidepool";
+
+template $TidepoolWindow: Adw.ApplicationWindow {
+  title: _("Tidepool");
+  default-width: 640;
+  default-height: 480;
+
+  content: Adw.ToolbarView {
+    [top]
+    Adw.HeaderBar {}
+
+    content: Adw.StatusPage {
+      icon-name: "camera-photo-symbolic";
+      title: _("Tidepool");
+      description: _("Screenshots for Wayland");
+    };
+  };
+}
