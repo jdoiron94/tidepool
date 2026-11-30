@@ -1,5 +1,5 @@
-//! Capture workflows: capture the desktop, keep the part the mode asks for, copy it to the
-//! clipboard and save it as a PNG.
+//! Capture workflows: capture the desktop and keep the part the mode asks for, or capture a
+//! window, then copy the image to the clipboard and save it as a PNG.
 //!
 //! Until workflows and settings exist (ADR-0003), every capture is copied and saved to
 //! `~/Pictures/Tidepool`.
@@ -9,7 +9,9 @@ use std::{path::PathBuf, rc::Rc, sync::Arc};
 use anyhow::Context as _;
 use gtk::{gdk, gio, glib, prelude::*};
 use image::RgbaImage;
-use tidepool_capture::{CaptureBackend, MonitorImage, MonitorLayout, PortalBackend, Rect};
+use tidepool_capture::{
+    CaptureBackend, CaptureError, DesktopImage, MonitorImage, MonitorLayout, PortalBackend, Rect,
+};
 use tokio::sync::oneshot;
 
 use crate::{
@@ -28,6 +30,8 @@ pub enum Mode {
     Desktop,
     /// The monitor under the pointer.
     Monitor,
+    /// A window the user picks.
+    Window,
 }
 
 #[derive(Debug)]
@@ -54,40 +58,42 @@ pub async fn capture(app: &adw::Application, mode: Mode) -> anyhow::Result<Outco
         Clipboard::get().map_err(|err| format!("the clipboard is unavailable: {err:#}"));
 
     let backend = PortalBackend::new();
-    tracing::debug!(
-        backend = backend.name(),
-        ?mode,
-        ?layouts,
-        "capturing the desktop"
-    );
-    let desktop = runtime()
-        .spawn(async move { backend.capture_desktop().await })
-        .await??;
+    tracing::debug!(backend = backend.name(), ?mode, ?layouts, "capturing");
 
-    // The desktop is captured before any Tidepool window opens, so the user's windows are shown
-    // as they were, still focused. The copy is made while a Tidepool window has focus, and that
+    // Everything is captured before any Tidepool window opens, so the user's windows are shown as
+    // they were, still focused. The copy is made while a Tidepool window has focus, and that
     // window closes straight away.
     let (image, copied) = match mode {
         Mode::Region(capture_on) => {
-            let frames = desktop.split(&layouts)?;
+            let frames = capture_desktop(backend).await?.split(&layouts)?;
             match select_region(app, &monitors, frames, capture_on, &clipboard).await {
                 Some(selected) => selected,
                 None => return Ok(Outcome::Cancelled),
             }
         }
         Mode::Desktop => {
-            let flash = Flash::open(app, false).await;
-            let copied = copy(&clipboard);
-            drop(flash);
-            (desktop.image, copied)
+            let desktop = capture_desktop(backend).await?;
+            (desktop.image, copy_through_flash(app, &clipboard).await)
         }
         Mode::Monitor => {
-            let mut frames = desktop.split(&layouts)?;
+            let mut frames = capture_desktop(backend).await?.split(&layouts)?;
             let flash = Flash::open(app, true).await;
             let copied = copy(&clipboard);
             let monitor = monitor_index(&monitors, flash.monitor());
             drop(flash);
             (frames.swap_remove(monitor).image, copied)
+        }
+        Mode::Window => {
+            let captured = runtime()
+                .spawn(async move { backend.capture_window().await })
+                .await?;
+            let image = match captured {
+                Ok(image) => image,
+                // Closing the window picker is an ordinary way to back out.
+                Err(CaptureError::Cancelled) => return Ok(Outcome::Cancelled),
+                Err(err) => return Err(err.into()),
+            };
+            (image, copy_through_flash(app, &clipboard).await)
         }
     };
 
@@ -106,6 +112,23 @@ pub async fn capture(app: &adw::Application, mode: Mode) -> anyhow::Result<Outco
     let path = save(png).await?;
     tracing::info!(path = %path.display(), copied = not_copied.is_none(), "saved the capture");
     Ok(Outcome::Saved { path, not_copied })
+}
+
+async fn capture_desktop(backend: PortalBackend) -> anyhow::Result<DesktopImage> {
+    Ok(runtime()
+        .spawn(async move { backend.capture_desktop().await })
+        .await??)
+}
+
+/// Copies through a flash window, for captures that show no Tidepool window of their own.
+async fn copy_through_flash(
+    app: &adw::Application,
+    clipboard: &Result<Clipboard, String>,
+) -> Copied {
+    let flash = Flash::open(app, false).await;
+    let copied = copy(clipboard);
+    drop(flash);
+    copied
 }
 
 /// Puts a PNG on the clipboard. The encoded image is provided later.

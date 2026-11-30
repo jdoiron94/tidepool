@@ -2,7 +2,7 @@
 
 A screenshot utility for Wayland desktops. Capture a region, a window or a whole screen, then save it, upload it to your preferred image hosts, or both, with the image or link copied to your clipboard.
 
-> **Status:** early development. Region, monitor and whole-desktop capture work on GNOME through the desktop portal: each capture is copied to the clipboard and saved to `~/Pictures/Tidepool`. Window capture, uploads, settings and hotkeys aren't built yet.
+> **Status:** early development. Region, window, monitor and whole-desktop capture work on GNOME through the desktop portal: each capture is copied to the clipboard and saved to `~/Pictures/Tidepool`. Uploads, settings and hotkeys aren't built yet.
 
 ## Planned features
 
@@ -21,12 +21,12 @@ Tidepool is Wayland only. It targets GNOME, KDE Plasma, Sway and Hyprland.
 
 ## Building from source
 
-You need Rust 1.92 or later, GLib 2.80 or later, GTK 4.18 or later, libadwaita 1.7 or later, and `blueprint-compiler`.
+You need Rust 1.92 or later, GLib 2.80 or later, GTK 4.18 or later, libadwaita 1.7 or later, the PipeWire development files, libclang (to generate PipeWire's bindings) and `blueprint-compiler`.
 
 On Ubuntu 26.04:
 
 ```sh
-sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev blueprint-compiler
+sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev libpipewire-0.3-dev libclang-dev blueprint-compiler
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
@@ -40,6 +40,7 @@ cargo run -p tidepool
 
 ```sh
 tidepool capture region    # select an area
+tidepool capture window    # a window you pick
 tidepool capture monitor   # the monitor under the pointer
 tidepool capture desktop   # every monitor, as one image
 ```
@@ -50,9 +51,13 @@ This shows a frozen frame of every monitor. Drag to select an area: it's capture
 
 To adjust the selection before capturing it, add `--confirm`. The selection then stays up after you release the button. Drag inside it to move it, use the arrow keys to move it or Shift+arrow keys to resize it, and hold Ctrl for steps of 10. Press Enter or double-click the selection to capture it.
 
+### Window
+
+On GNOME, this opens the desktop's screen-sharing dialog: pick a window and share it, or close the dialog to cancel. Tidepool reads one frame of the window and stops sharing at once, so GNOME's screen-sharing indicator only shows for a moment. The capture ends at the window's edge: the shadow that apps with their own title bars draw around themselves is trimmed, and rounded corners stay transparent.
+
 ### Every mode
 
-The capture is copied to the clipboard and saved to `~/Pictures/Tidepool`, and the saved path is printed. On GNOME, apps can only copy while one of their windows has focus, so monitor and desktop captures briefly open a one-pixel window to copy through. Wayland apps serve what they copy themselves, so Tidepool keeps running in the background until something else is copied.
+The capture is copied to the clipboard and saved to `~/Pictures/Tidepool`, and the saved path is printed. On GNOME, apps can only copy while one of their windows has focus, so window, monitor and desktop captures briefly open a one-pixel window to copy through. Wayland apps serve what they copy themselves, so Tidepool keeps running in the background until something else is copied.
 
 Running `tidepool` again while it's already running forwards the command to the running instance. To bind a capture to a key on GNOME, add a custom shortcut in Settings › Keyboard › View and Customize Shortcuts that runs, for example, `tidepool capture region`.
 

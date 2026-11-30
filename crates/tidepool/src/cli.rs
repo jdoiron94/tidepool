@@ -37,6 +37,10 @@ pub enum CaptureMode {
     /// Capture the monitor under the pointer, copy it to the clipboard and save it to
     /// ~/Pictures/Tidepool.
     Monitor,
+    /// Pick a window, copy it to the clipboard and save it to ~/Pictures/Tidepool.
+    ///
+    /// On GNOME the window is picked in the desktop's screen-sharing dialog.
+    Window,
 }
 
 #[cfg(test)]
@@ -78,10 +82,11 @@ mod tests {
     }
 
     #[test]
-    fn parses_desktop_and_monitor_capture() {
+    fn parses_desktop_monitor_and_window_capture() {
         for (name, mode) in [
             ("desktop", CaptureMode::Desktop),
             ("monitor", CaptureMode::Monitor),
+            ("window", CaptureMode::Window),
         ] {
             let cli = Cli::try_parse_from(["tidepool", "capture", name]).unwrap();
             assert_eq!(cli.command, Some(Command::Capture { mode }));

@@ -80,6 +80,7 @@ fn capture_mode(mode: CaptureMode) -> capture::Mode {
         CaptureMode::Region { confirm: true } => capture::Mode::Region(CaptureOn::Enter),
         CaptureMode::Desktop => capture::Mode::Desktop,
         CaptureMode::Monitor => capture::Mode::Monitor,
+        CaptureMode::Window => capture::Mode::Window,
     }
 }
 

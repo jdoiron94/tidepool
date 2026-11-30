@@ -11,10 +11,11 @@ publish = false
 [dependencies]
 ashpd.workspace = true
 image.workspace = true
+pipewire.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
 
 [dev-dependencies]
-tokio.workspace = true
 tracing-subscriber.workspace = true

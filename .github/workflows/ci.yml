@@ -17,7 +17,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             blueprint-compiler build-essential ca-certificates curl git \
-            libadwaita-1-dev libgtk-4-dev pkg-config
+            libadwaita-1-dev libclang-dev libgtk-4-dev libpipewire-0.3-dev pkg-config
 
       - uses: actions/checkout@v5
 

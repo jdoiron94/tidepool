@@ -6,13 +6,17 @@
 //! across monitors.
 
 mod desktop;
+pub mod frame;
 pub mod geometry;
 mod portal;
+pub mod stream;
+pub mod window;
 
-use std::{future::Future, path::PathBuf};
+use std::{future::Future, path::PathBuf, time::Duration};
 
 pub use desktop::{DesktopImage, MonitorImage, MonitorLayout, SplitError};
 pub use geometry::{PixelRect, Point, Rect};
+use image::RgbaImage;
 pub use portal::PortalBackend;
 
 /// A way of capturing the screen.
@@ -22,6 +26,10 @@ pub trait CaptureBackend {
 
     /// Captures every monitor as a single image covering the whole desktop.
     fn capture_desktop(&self) -> impl Future<Output = Result<DesktopImage, CaptureError>> + Send;
+
+    /// Captures a single window. With the portal backend, the user picks it in the desktop's own
+    /// window picker.
+    fn capture_window(&self) -> impl Future<Output = Result<RgbaImage, CaptureError>> + Send;
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -40,4 +48,18 @@ pub enum CaptureError {
     },
     #[error("could not decode the capture: {0}")]
     Decode(#[from] image::ImageError),
+    #[error("this desktop's portal can't share single windows")]
+    WindowsUnsupported,
+    #[error("the portal didn't share a window")]
+    NothingShared,
+    #[error("PipeWire failed: {0}")]
+    PipeWire(#[from] pipewire::Error),
+    #[error("the screencast stream failed: {0}")]
+    Stream(String),
+    #[error("the screencast stream uses the {0} pixel format, which Tidepool can't read")]
+    PixelFormat(String),
+    #[error("the screencast stream sent no picture within {0:?}")]
+    NoFrame(Duration),
+    #[error("the screencast stream sent a picture Tidepool couldn't read")]
+    BadFrame,
 }

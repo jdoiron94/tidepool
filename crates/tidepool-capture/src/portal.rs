@@ -1,16 +1,28 @@
-//! Desktop capture through the xdg-desktop-portal Screenshot interface.
+//! Capture through xdg-desktop-portal: the Screenshot interface for the desktop, and the
+//! ScreenCast interface for single windows.
 //!
-//! This is the only capture method GNOME offers third-party apps, and the fallback on every other
-//! desktop (ADR-0001). A non-interactive request captures every monitor into one image file, which
-//! is read back, decoded and removed. On GNOME 50 the portal answers in about 0.7 seconds and
-//! always writes to `~/Pictures/Screenshot.png`.
+//! These are the only capture methods GNOME offers third-party apps, and the fallback on every
+//! other desktop (ADR-0001).
+//!
+//! - A non-interactive Screenshot request captures every monitor into one image file, which is
+//!   read back, decoded and removed. On GNOME 50 the portal answers in about 0.7 seconds and
+//!   always writes to `~/Pictures/Screenshot.png`.
+//! - For a window, the portal shows the desktop's window picker and shares the chosen window as a
+//!   PipeWire stream. Tidepool reads one frame from it and ends the session.
 
-use std::{path::PathBuf, time::Instant};
+use std::{path::PathBuf, time::Duration, time::Instant};
 
-use ashpd::desktop::{ResponseError, screenshot::Screenshot};
-use image::ImageFormat;
+use ashpd::desktop::{
+    PersistMode, ResponseError, Session,
+    screencast::{CursorMode, Screencast, SelectSourcesOptions, SourceType},
+    screenshot::Screenshot,
+};
+use image::{ImageFormat, RgbaImage};
 
-use crate::{CaptureBackend, CaptureError, DesktopImage};
+use crate::{CaptureBackend, CaptureError, DesktopImage, stream, window};
+
+/// How long a shared window has to send its first frame.
+const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Captures through the desktop portal's Screenshot interface.
 #[derive(Debug, Default, Clone, Copy)]
@@ -58,6 +70,73 @@ impl CaptureBackend for PortalBackend {
         );
         Ok(DesktopImage::new(image))
     }
+
+    async fn capture_window(&self) -> Result<RgbaImage, CaptureError> {
+        let proxy = Screencast::new().await.map_err(portal_error)?;
+        let sources = proxy.available_source_types().await.map_err(portal_error)?;
+        if !sources.contains(SourceType::WINDOW) {
+            return Err(CaptureError::WindowsUnsupported);
+        }
+        let session = proxy
+            .create_session(Default::default())
+            .await
+            .map_err(portal_error)?;
+        let image = share_window(&proxy, &session).await;
+        // Ends the screencast, which also removes GNOME's screen-sharing indicator.
+        if let Err(err) = session.close().await {
+            tracing::debug!(%err, "could not close the screencast session");
+        }
+        image
+    }
+}
+
+/// Lets the user pick a window and reads one frame of it.
+async fn share_window(
+    proxy: &Screencast,
+    session: &Session<Screencast>,
+) -> Result<RgbaImage, CaptureError> {
+    proxy
+        .select_sources(
+            session,
+            SelectSourcesOptions::default()
+                .set_sources(SourceType::WINDOW)
+                .set_multiple(false)
+                .set_cursor_mode(CursorMode::HIDDEN)
+                .set_persist_mode(PersistMode::DoNot),
+        )
+        .await
+        .and_then(|request| request.response())
+        .map_err(portal_error)?;
+    let streams = proxy
+        .start(session, None, Default::default())
+        .await
+        .and_then(|request| request.response())
+        .map_err(portal_error)?;
+    let shared = streams
+        .streams()
+        .first()
+        .ok_or(CaptureError::NothingShared)?;
+    let node_id = shared.pipe_wire_node_id();
+    tracing::debug!(node_id, size = ?shared.size(), "the portal shared a window");
+
+    let remote = proxy
+        .open_pipe_wire_remote(session, Default::default())
+        .await
+        .map_err(portal_error)?;
+    let started = Instant::now();
+    let read =
+        tokio::task::spawn_blocking(move || stream::read_frame(remote, node_id, FRAME_TIMEOUT));
+    let image = match read.await {
+        Ok(image) => image?,
+        Err(err) => std::panic::resume_unwind(err.into_panic()),
+    };
+    tracing::debug!(
+        width = image.width(),
+        height = image.height(),
+        elapsed = ?started.elapsed(),
+        "read the window's frame"
+    );
+    Ok(window::without_shadow(image))
 }
 
 fn portal_error(err: ashpd::Error) -> CaptureError {
