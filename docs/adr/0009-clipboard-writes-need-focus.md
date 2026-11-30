@@ -41,6 +41,7 @@ Two kinds of workflow are affected:
 - On GNOME, every workflow that copies must end in a focused Tidepool window, so the workflow engine runs the copy step on the UI side rather than in a background task.
 - The flash window relies on GNOME giving focus to new windows without an activation token. That worked in testing but isn't guaranteed, and the 300 ms fallback keeps copying possible if a future GNOME release stops it.
 - The flash window may flicker briefly in the centre of the screen, because apps can't position windows on GNOME.
+  - Update 2026-11-29: building it showed the window must draw something, because on GNOME 50 a fully transparent window never gets focus. It is a one-pixel window drawn with its normal background, so any flicker is a single pixel. Launched from a terminal, it got focus about 15 ms after being presented, and copying and closing took about 7 ms more. A process's first window also waits 200–250 ms for GTK's renderer to start before it is presented, and the 300 ms timeout only starts after that.
 - Behaviour differs by desktop: wlroots and KDE copy without focus, while GNOME relies on focused windows and falls back to notifications.
 - Notifications only appear once GNOME Shell knows the app's launcher. Installed builds have one, but during development the launcher must be installed and given a few seconds to be noticed.
 

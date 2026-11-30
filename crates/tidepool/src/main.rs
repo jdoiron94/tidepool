@@ -1,5 +1,6 @@
 mod capture;
 mod cli;
+mod flash;
 mod runtime;
 mod selector;
 mod window;
@@ -72,6 +73,15 @@ fn present_main_window(app: &adw::Application) {
     window.present();
 }
 
+fn capture_mode(mode: CaptureMode) -> capture::Mode {
+    match mode {
+        CaptureMode::Region { confirm: false } => capture::Mode::Region(CaptureOn::Release),
+        CaptureMode::Region { confirm: true } => capture::Mode::Region(CaptureOn::Enter),
+        CaptureMode::Desktop => capture::Mode::Desktop,
+        CaptureMode::Monitor => capture::Mode::Monitor,
+    }
+}
+
 fn handle_command_line(
     app: &adw::Application,
     cmdline: &gio::ApplicationCommandLine,
@@ -95,21 +105,14 @@ fn handle_command_line(
             app.activate();
             glib::ExitCode::SUCCESS
         }
-        Some(Command::Capture {
-            mode: CaptureMode::Region { confirm },
-        }) => {
+        Some(Command::Capture { mode }) => {
             if invocations.capturing.replace(true) {
                 cmdline.printerr_literal("tidepool: a capture is already in progress\n");
                 return glib::ExitCode::FAILURE;
             }
             let is_remote = cmdline.is_remote();
             let invocations = invocations.clone();
-            let capture_on = if confirm {
-                CaptureOn::Enter
-            } else {
-                CaptureOn::Release
-            };
-            capture::run_for_command_line(app, cmdline, capture_on, move |status| {
+            capture::run_for_command_line(app, cmdline, capture_mode(mode), move |status| {
                 invocations.capturing.set(false);
                 if !is_remote {
                     invocations.local_status.set(Some(status));

@@ -1,7 +1,7 @@
-//! The region capture workflow: capture the desktop, let the user select an area over the frozen
-//! frame, copy the selection to the clipboard and save it as a PNG.
+//! Capture workflows: capture the desktop, keep the part the mode asks for, copy it to the
+//! clipboard and save it as a PNG.
 //!
-//! Until workflows and settings exist (ADR-0003), every region capture is copied and saved to
+//! Until workflows and settings exist (ADR-0003), every capture is copied and saved to
 //! `~/Pictures/Tidepool`.
 
 use std::{
@@ -17,45 +17,103 @@ use tidepool_capture::{CaptureBackend, MonitorImage, MonitorLayout, PortalBacken
 use tokio::sync::oneshot;
 
 use crate::{
+    flash::Flash,
     runtime::runtime,
     selector::{self, CaptureOn},
 };
 
+/// What to capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// An area the user selects over a frozen frame.
+    Region(CaptureOn),
+    /// Every monitor, as one image.
+    Desktop,
+    /// The monitor under the pointer.
+    Monitor,
+}
+
 #[derive(Debug)]
 pub enum Outcome {
-    /// The selection was copied to the clipboard and saved at this path.
-    Saved(PathBuf),
+    /// The capture was saved at `path`, and copied to the clipboard if `copied`.
+    Saved {
+        path: PathBuf,
+        copied: bool,
+    },
     Cancelled,
 }
 
-pub async fn region(app: &adw::Application, capture_on: CaptureOn) -> anyhow::Result<Outcome> {
+pub async fn capture(app: &adw::Application, mode: Mode) -> anyhow::Result<Outcome> {
     let display = gdk::Display::default().context("there is no display to capture")?;
     let monitors = monitors(&display);
     anyhow::ensure!(!monitors.is_empty(), "no monitors are connected");
     let layouts: Vec<MonitorLayout> = monitors.iter().enumerate().map(layout).collect();
 
     let backend = PortalBackend::new();
-    tracing::debug!(backend = backend.name(), ?layouts, "capturing the desktop");
-    let frames = runtime()
-        .spawn(async move {
-            let desktop = backend.capture_desktop().await?;
-            anyhow::Ok(desktop.split(&layouts)?)
-        })
+    tracing::debug!(
+        backend = backend.name(),
+        ?mode,
+        ?layouts,
+        "capturing the desktop"
+    );
+    let desktop = runtime()
+        .spawn(async move { backend.capture_desktop().await })
         .await??;
-    let frames = Rc::new(frames);
 
-    let (selected, selection) = oneshot::channel();
+    // The desktop is captured before any Tidepool window opens, so the user's windows are shown
+    // as they were, still focused. Whatever window copies is closed before saving.
+    let (image, copied) = match mode {
+        Mode::Region(capture_on) => {
+            let frames = desktop.split(&layouts)?;
+            match select_region(app, &display, &monitors, frames, capture_on).await {
+                Some(image) => (image, true),
+                None => return Ok(Outcome::Cancelled),
+            }
+        }
+        Mode::Desktop => {
+            let flash = Flash::open(app, false).await;
+            let copied = flash.copy(&texture(&desktop.image));
+            (desktop.image, copied)
+        }
+        Mode::Monitor => {
+            let mut frames = desktop.split(&layouts)?;
+            let flash = Flash::open(app, true).await;
+            let image = frames
+                .swap_remove(monitor_index(&monitors, flash.monitor()))
+                .image;
+            let copied = flash.copy(&texture(&image));
+            (image, copied)
+        }
+    };
+    if copied {
+        keep_serving_clipboard(app, &display.clipboard());
+    }
+
+    let path = save(image).await?;
+    tracing::info!(path = %path.display(), copied, "saved the capture");
+    Ok(Outcome::Saved { path, copied })
+}
+
+/// Shows the region selector and returns the selected image, already copied to the clipboard, or
+/// `None` if the user cancelled.
+async fn select_region(
+    app: &adw::Application,
+    display: &gdk::Display,
+    monitors: &[gdk::Monitor],
+    frames: Vec<MonitorImage>,
+    capture_on: CaptureOn,
+) -> Option<RgbaImage> {
+    let frames = Rc::new(frames);
     let clipboard = display.clipboard();
+    let (selected, selection) = oneshot::channel();
     selector::show(
         app,
-        &monitors,
+        monitors,
         &frames,
         capture_on,
         glib::clone!(
             #[strong]
             frames,
-            #[strong]
-            clipboard,
             move |selection| {
                 let image =
                     selection.and_then(|s| copy_selection(&clipboard, &frames[s.monitor], s.rect));
@@ -63,18 +121,25 @@ pub async fn region(app: &adw::Application, capture_on: CaptureOn) -> anyhow::Re
             }
         ),
     );
-    let Some(image) = selection.await.ok().flatten() else {
-        return Ok(Outcome::Cancelled);
-    };
-    keep_serving_clipboard(app, &clipboard);
+    selection.await.ok().flatten()
+}
 
+/// The index of `monitor` in `monitors`, or of the first monitor if it isn't known.
+fn monitor_index(monitors: &[gdk::Monitor], monitor: Option<&gdk::Monitor>) -> usize {
+    let index = monitor.and_then(|monitor| monitors.iter().position(|m| m == monitor));
+    if index.is_none() && monitors.len() > 1 {
+        tracing::warn!("couldn't tell which monitor is under the pointer; capturing the first");
+    }
+    index.unwrap_or(0)
+}
+
+async fn save(image: RgbaImage) -> anyhow::Result<PathBuf> {
     let dir = save_dir();
     let stem = glib::DateTime::now_local()?.format("Tidepool_%Y-%m-%d_%H-%M-%S")?;
     let path = runtime()
         .spawn_blocking(move || tidepool_core::output::save_png(&image, &dir, &stem))
         .await??;
-    tracing::info!(path = %path.display(), "saved the capture and copied it to the clipboard");
-    Ok(Outcome::Saved(path))
+    Ok(path)
 }
 
 /// Wraps an image in a texture GTK can draw or put on the clipboard.
@@ -155,11 +220,11 @@ fn save_dir() -> PathBuf {
         .join("Tidepool")
 }
 
-/// Runs a region capture for a command line, reporting the result to it.
+/// Runs a capture for a command line, reporting the result to it.
 pub fn run_for_command_line(
     app: &adw::Application,
     cmdline: &gio::ApplicationCommandLine,
-    capture_on: CaptureOn,
+    mode: Mode,
     on_finished: impl FnOnce(u8) + 'static,
 ) {
     let app = app.clone();
@@ -169,9 +234,15 @@ pub fn run_for_command_line(
     let hold = app.hold();
     glib::spawn_future_local(async move {
         let _hold = hold;
-        let status: u8 = match region(&app, capture_on).await {
-            Ok(Outcome::Saved(path)) => {
+        let status: u8 = match capture(&app, mode).await {
+            Ok(Outcome::Saved { path, copied }) => {
                 cmdline.print_literal(&format!("{}\n", path.display()));
+                if !copied {
+                    cmdline.printerr_literal(
+                        "tidepool: Tidepool didn't get focus in time, so the capture wasn't \
+                         copied to the clipboard\n",
+                    );
+                }
                 0
             }
             Ok(Outcome::Cancelled) => {
@@ -179,7 +250,7 @@ pub fn run_for_command_line(
                 1
             }
             Err(err) => {
-                tracing::debug!("region capture failed: {err:?}");
+                tracing::debug!("capture failed: {err:?}");
                 cmdline.printerr_literal(&format!("tidepool: {err:#}\n"));
                 1
             }

@@ -31,6 +31,12 @@ pub enum CaptureMode {
         #[arg(long)]
         confirm: bool,
     },
+    /// Capture every monitor as one image, copy it to the clipboard and save it to
+    /// ~/Pictures/Tidepool.
+    Desktop,
+    /// Capture the monitor under the pointer, copy it to the clipboard and save it to
+    /// ~/Pictures/Tidepool.
+    Monitor,
 }
 
 #[cfg(test)]
@@ -69,6 +75,17 @@ mod tests {
                 mode: CaptureMode::Region { confirm: true }
             })
         );
+    }
+
+    #[test]
+    fn parses_desktop_and_monitor_capture() {
+        for (name, mode) in [
+            ("desktop", CaptureMode::Desktop),
+            ("monitor", CaptureMode::Monitor),
+        ] {
+            let cli = Cli::try_parse_from(["tidepool", "capture", name]).unwrap();
+            assert_eq!(cli.command, Some(Command::Capture { mode }));
+        }
     }
 
     #[test]

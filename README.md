@@ -2,7 +2,7 @@
 
 A screenshot utility for Wayland desktops. Capture a region, a window or a whole screen, then save it, upload it to your preferred image hosts, or both, with the image or link copied to your clipboard.
 
-> **Status:** early development. Region capture works on GNOME through the desktop portal: select an area, and it's copied to the clipboard and saved to `~/Pictures/Tidepool`. Other capture modes, uploads, settings and hotkeys aren't built yet.
+> **Status:** early development. Region, monitor and whole-desktop capture work on GNOME through the desktop portal: each capture is copied to the clipboard and saved to `~/Pictures/Tidepool`. Window capture, uploads, settings and hotkeys aren't built yet.
 
 ## Planned features
 
@@ -39,16 +39,22 @@ cargo run -p tidepool
 ## Usage
 
 ```sh
-tidepool capture region
+tidepool capture region    # select an area
+tidepool capture monitor   # the monitor under the pointer
+tidepool capture desktop   # every monitor, as one image
 ```
+
+### Region
 
 This shows a frozen frame of every monitor. Drag to select an area: it's captured as soon as you release the mouse button. Press Esc to cancel.
 
 To adjust the selection before capturing it, add `--confirm`. The selection then stays up after you release the button. Drag inside it to move it, use the arrow keys to move it or Shift+arrow keys to resize it, and hold Ctrl for steps of 10. Press Enter or double-click the selection to capture it.
 
-The capture is copied to the clipboard and saved to `~/Pictures/Tidepool`, and the saved path is printed. Wayland apps serve what they copy themselves, so Tidepool keeps running in the background until something else is copied.
+### Every mode
 
-Running `tidepool` again while it's already running forwards the command to the running instance. To bind region capture to a key on GNOME, add a custom shortcut in Settings › Keyboard › View and Customize Shortcuts that runs `tidepool capture region`.
+The capture is copied to the clipboard and saved to `~/Pictures/Tidepool`, and the saved path is printed. On GNOME, apps can only copy while one of their windows has focus, so monitor and desktop captures briefly open a one-pixel window to copy through. Wayland apps serve what they copy themselves, so Tidepool keeps running in the background until something else is copied.
+
+Running `tidepool` again while it's already running forwards the command to the running instance. To bind a capture to a key on GNOME, add a custom shortcut in Settings › Keyboard › View and Customize Shortcuts that runs, for example, `tidepool capture region`.
 
 ## License
 
