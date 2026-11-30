@@ -64,6 +64,7 @@ GNOME Shell only shows notifications from apps it has a launcher (`.desktop` fil
 - A long-running process that opens a window later still gets focus, even while the user is typing in another app, so the background service can show a focused selection overlay.
 - GNOME offers no data-control protocol, so there is no way around the focus requirement there.
 - A notification click alone doesn't allow a copy, but it supplies an activation token that lets a brief window take focus and copy.
+- Correction, 2026-11-29: every write scenario started with no clipboard owner, so the experiments couldn't show that Mutter also ignores a write whose serial is no newer than the current owner's. GTK gives a window that has only been focused serial 0, so its copies are dropped whenever another app owns the clipboard. See [ADR-0010](../adr/0010-own-wayland-clipboard-source.md).
 
 ## Not yet tested
 

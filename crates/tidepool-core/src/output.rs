@@ -1,14 +1,14 @@
-//! Writing captures to disk.
+//! Encoding captures and writing them to disk.
 
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, BufWriter, Write},
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
 use image::{RgbaImage, codecs::png::PngEncoder};
 
-/// How many numbered names `save_png` tries before giving up.
+/// How many numbered names `save` tries before giving up.
 const MAX_NAME_ATTEMPTS: u32 = 10_000;
 
 #[derive(Debug, thiserror::Error)]
@@ -31,31 +31,27 @@ pub enum SaveError {
     NoFreeName { dir: PathBuf, stem: String },
 }
 
-/// Saves `image` as a PNG named `<stem>.png` in `dir`, creating `dir` if needed.
+/// Encodes `image` as a PNG.
+pub fn encode_png(image: &RgbaImage) -> Result<Vec<u8>, SaveError> {
+    let mut png = Vec::new();
+    image.write_with_encoder(PngEncoder::new(&mut png))?;
+    Ok(png)
+}
+
+/// Writes an encoded image to `<stem>.<extension>` in `dir`, creating `dir` if needed.
 ///
-/// Existing files are never overwritten: if the name is taken, `<stem> (2).png`, `<stem> (3).png`
-/// and so on are tried instead. Each name is claimed atomically, so two captures saved at the same
-/// moment can't collide. Returns the path written.
-pub fn save_png(image: &RgbaImage, dir: &Path, stem: &str) -> Result<PathBuf, SaveError> {
+/// Existing files are never overwritten: if the name is taken, `<stem> (2).<extension>`,
+/// `<stem> (3).<extension>` and so on are tried instead. Each name is claimed atomically, so two
+/// captures saved at the same moment can't collide. Returns the path written.
+pub fn save(encoded: &[u8], dir: &Path, stem: &str, extension: &str) -> Result<PathBuf, SaveError> {
     fs::create_dir_all(dir).map_err(|source| SaveError::Create {
         path: dir.to_owned(),
         source,
     })?;
-    let (path, file) = create_unique(dir, stem, "png")?;
-
-    let mut writer = BufWriter::new(file);
-    let written = image
-        .write_with_encoder(PngEncoder::new(&mut writer))
-        .map_err(SaveError::from)
-        .and_then(|()| {
-            writer.flush().map_err(|source| SaveError::Write {
-                path: path.clone(),
-                source,
-            })
-        });
-    if let Err(err) = written {
+    let (path, mut file) = create_unique(dir, stem, extension)?;
+    if let Err(source) = file.write_all(encoded).and_then(|()| file.flush()) {
         let _ = fs::remove_file(&path);
-        return Err(err);
+        return Err(SaveError::Write { path, source });
     }
     Ok(path)
 }
@@ -90,12 +86,17 @@ mod tests {
         RgbaImage::from_fn(31, 17, |x, y| Rgba([x as u8, y as u8, 7, 255]))
     }
 
+    fn sample_png() -> Vec<u8> {
+        encode_png(&sample_image()).unwrap()
+    }
+
     #[test]
     fn saves_a_png_that_reads_back_identically() {
         let dir = tempfile::tempdir().unwrap();
         let image = sample_image();
 
-        let path = save_png(&image, dir.path(), "Tidepool_2026-11-29_18-00-00").unwrap();
+        let png = encode_png(&image).unwrap();
+        let path = save(&png, dir.path(), "Tidepool_2026-11-29_18-00-00", "png").unwrap();
 
         assert_eq!(path, dir.path().join("Tidepool_2026-11-29_18-00-00.png"));
         assert_eq!(image::open(&path).unwrap().into_rgba8(), image);
@@ -107,8 +108,8 @@ mod tests {
         let existing = dir.path().join("shot.png");
         fs::write(&existing, b"keep me").unwrap();
 
-        let second = save_png(&sample_image(), dir.path(), "shot").unwrap();
-        let third = save_png(&sample_image(), dir.path(), "shot").unwrap();
+        let second = save(&sample_png(), dir.path(), "shot", "png").unwrap();
+        let third = save(&sample_png(), dir.path(), "shot", "png").unwrap();
 
         assert_eq!(fs::read(&existing).unwrap(), b"keep me");
         assert_eq!(second, dir.path().join("shot (2).png"));
@@ -120,7 +121,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let nested = dir.path().join("Pictures").join("Tidepool");
 
-        let path = save_png(&sample_image(), &nested, "shot").unwrap();
+        let path = save(&sample_png(), &nested, "shot", "png").unwrap();
 
         assert!(path.starts_with(&nested));
         assert!(path.is_file());

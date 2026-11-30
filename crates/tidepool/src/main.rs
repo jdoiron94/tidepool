@@ -1,5 +1,6 @@
 mod capture;
 mod cli;
+mod clipboard;
 mod flash;
 mod runtime;
 mod selector;

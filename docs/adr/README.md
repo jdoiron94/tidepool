@@ -15,3 +15,4 @@ A record's status is Proposed, Accepted or Superseded. Accepted records are not 
 | [0007](0007-rust-gtk4-libadwaita.md) | Rust with GTK4 and libadwaita | Accepted |
 | [0008](0008-license-gpl-3-or-later.md) | License under GPL-3.0-or-later | Accepted |
 | [0009](0009-clipboard-writes-need-focus.md) | Copy to the clipboard only while a Tidepool window has focus | Accepted |
+| [0010](0010-own-wayland-clipboard-source.md) | Set the clipboard through Tidepool's own Wayland data source | Accepted |

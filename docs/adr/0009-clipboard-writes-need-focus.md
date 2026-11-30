@@ -43,6 +43,7 @@ Two kinds of workflow are affected:
 - The flash window may flicker briefly in the centre of the screen, because apps can't position windows on GNOME.
   - Update 2026-11-29: building it showed the window must draw something, because on GNOME 50 a fully transparent window never gets focus. It is a one-pixel window drawn with its normal background, so any flicker is a single pixel. Launched from a terminal, it got focus about 15 ms after being presented, and copying and closing took about 7 ms more. A process's first window also waits 200–250 ms for GTK's renderer to start before it is presented, and the 300 ms timeout only starts after that.
 - Behaviour differs by desktop: wlroots and KDE copy without focus, while GNOME relies on focused windows and falls back to notifications.
+- Update 2026-11-29: on GNOME, focus alone isn't enough. A copy also needs an input serial newer than the current clipboard owner's, which GTK doesn't supply for a window that has only been focused. [ADR-0010](0010-own-wayland-clipboard-source.md) covers how Tidepool copies instead.
 - Notifications only appear once GNOME Shell knows the app's launcher. Installed builds have one, but during development the launcher must be installed and given a few seconds to be noticed.
 
 ## Still to verify

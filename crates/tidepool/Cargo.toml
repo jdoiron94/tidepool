@@ -12,14 +12,18 @@ publish = false
 adw.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+gdk-wayland.workspace = true
 gio.workspace = true
+glib-unix.workspace = true
 gtk.workspace = true
 image.workspace = true
+rustix.workspace = true
 tidepool-capture.workspace = true
 tidepool-core.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+wayland-client.workspace = true
 
 [build-dependencies]
 glib-build-tools.workspace = true

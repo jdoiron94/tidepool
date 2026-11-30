@@ -1,6 +1,6 @@
 //! The flash window from ADR-0009: a one-pixel window that exists only to receive keyboard focus,
 //! because GNOME only accepts clipboard writes from a focused window. Captures with no other
-//! Tidepool window, such as the whole desktop, copy through it.
+//! Tidepool window, such as the whole desktop, copy while it's open.
 //!
 //! The window draws its normal background. On GNOME 50 a fully transparent window never gets
 //! focus, and one pixel shown for a few milliseconds isn't noticeable.
@@ -16,7 +16,7 @@ use tokio::sync::oneshot;
 /// How long to wait for focus before giving up (ADR-0009).
 const FOCUS_TIMEOUT: Duration = Duration::from_millis(300);
 
-/// An open flash window. It closes when dropped, so drop it as soon as the copy is done: while it
+/// An open flash window. It closes when dropped, so drop it as soon as the copy is made: while it
 /// has focus, it swallows the user's keystrokes.
 pub struct Flash {
     window: gtk::Window,
@@ -116,15 +116,6 @@ impl Flash {
     /// The monitor the window opened on, which on GNOME is the one under the pointer.
     pub fn monitor(&self) -> Option<&gdk::Monitor> {
         self.monitor.as_ref()
-    }
-
-    /// Puts `texture` on the clipboard if the window has focus. Returns whether it did.
-    pub fn copy(&self, texture: &impl IsA<gdk::Texture>) -> bool {
-        if !self.window.is_active() {
-            return false;
-        }
-        self.window.clipboard().set_texture(texture);
-        true
     }
 }
 
