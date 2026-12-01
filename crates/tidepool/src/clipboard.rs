@@ -6,8 +6,9 @@
 //! window, would send serial 0 and be ignored whenever another app owns the clipboard.
 //!
 //! So Tidepool offers the clipboard itself, on GTK's own Wayland connection, with the serial of
-//! the keyboard focus its window was just given. The image is offered as PNG before it's encoded,
+//! the keyboard focus its window was just given. An image is offered as PNG before it's encoded,
 //! so the window that copies can close at once: pastes that arrive early wait for the encoding.
+//! Links to uploads are offered as text.
 
 use std::{
     cell::RefCell,
@@ -36,7 +37,15 @@ use wayland_client::{
 
 use crate::runtime::runtime;
 
-const PNG: &str = "image/png";
+const PNG: [&str; 1] = ["image/png"];
+/// Text in the forms Wayland and X11 apps ask for. Links are ASCII, so every form is the same.
+const TEXT: [&str; 5] = [
+    "text/plain;charset=utf-8",
+    "UTF8_STRING",
+    "text/plain",
+    "STRING",
+    "TEXT",
+];
 
 /// Tidepool's side of the clipboard. Cheap to clone; there is one per process.
 #[derive(Clone)]
@@ -66,17 +75,19 @@ struct State {
 
 struct Offered {
     source: WlDataSource,
-    png: Png,
+    mime_types: &'static [&'static str],
+    data: Data,
     hold: Option<gio::ApplicationHoldGuard>,
 }
 
-enum Png {
-    /// Not encoded yet. Holds the pipes of pastes waiting for it.
+enum Data {
+    /// Not ready yet, such as an image still being encoded. Holds the pipes of pastes waiting
+    /// for it.
     Pending(Vec<OwnedFd>),
     Ready(Arc<Vec<u8>>),
 }
 
-/// An image Tidepool put on the clipboard.
+/// Something Tidepool put on the clipboard.
 pub struct Offer {
     inner: Weak<RefCell<Inner>>,
     source: WlDataSource,
@@ -151,6 +162,20 @@ impl Clipboard {
     /// Puts a PNG on the clipboard. Only works while a Tidepool window has keyboard focus;
     /// returns `None` if none does. Hand over the encoded image with [`Offer::provide`].
     pub fn offer_png(&self) -> Option<Offer> {
+        self.offer(&PNG)
+    }
+
+    /// Puts `text` on the clipboard and keeps `hold` until something else is copied. Only works
+    /// while a Tidepool window has keyboard focus; returns whether one did.
+    pub fn copy_text(&self, text: &str, hold: gio::ApplicationHoldGuard) -> bool {
+        let Some(offer) = self.offer(&TEXT) else {
+            return false;
+        };
+        offer.provide(Arc::new(text.as_bytes().to_vec()), hold);
+        true
+    }
+
+    fn offer(&self, mime_types: &'static [&'static str]) -> Option<Offer> {
         let mut inner = self.inner.borrow_mut();
         // Pick up a focus change GTK has already read from the connection.
         inner.dispatch();
@@ -158,17 +183,20 @@ impl Clipboard {
 
         let handle = inner.queue.handle();
         let source = inner.manager.create_data_source(&handle, ());
-        source.offer(PNG.to_owned());
+        for mime_type in mime_types {
+            source.offer((*mime_type).to_owned());
+        }
         inner.device.set_selection(Some(&source), serial);
         if let Err(err) = inner.queue.flush() {
             tracing::warn!(%err, "could not send the clipboard offer");
         }
         inner.state.offers.push(Offered {
             source: source.clone(),
-            png: Png::Pending(Vec::new()),
+            mime_types,
+            data: Data::Pending(Vec::new()),
             hold: None,
         });
-        tracing::debug!(serial, "offered a PNG on the clipboard");
+        tracing::debug!(serial, ?mime_types, "offered on the clipboard");
         Some(Offer {
             inner: Rc::downgrade(&self.inner),
             source,
@@ -190,10 +218,10 @@ impl Inner {
 }
 
 impl Offer {
-    /// Provides the encoded PNG, answering any pastes that were waiting for it, and keeps `hold`
+    /// Provides what was offered, answering any pastes that were waiting for it, and keeps `hold`
     /// until something else is copied. On Wayland the app that copied serves every paste itself,
     /// so Tidepool has to keep running until then.
-    pub fn provide(&self, png: Arc<Vec<u8>>, hold: gio::ApplicationHoldGuard) {
+    pub fn provide(&self, data: Arc<Vec<u8>>, hold: gio::ApplicationHoldGuard) {
         let Some(inner) = self.inner.upgrade() else {
             return;
         };
@@ -207,18 +235,19 @@ impl Offer {
             // Already replaced by something else.
             return;
         };
-        if let Png::Pending(waiting) = std::mem::replace(&mut offered.png, Png::Ready(png.clone()))
+        if let Data::Pending(waiting) =
+            std::mem::replace(&mut offered.data, Data::Ready(data.clone()))
         {
             for pipe in waiting {
-                write_to(pipe, png.clone());
+                write_to(pipe, data.clone());
             }
         }
         offered.hold = Some(hold);
     }
 }
 
-/// Writes `png` to a paste target's pipe on a worker thread, so the UI never waits on it.
-fn write_to(pipe: OwnedFd, png: Arc<Vec<u8>>) {
+/// Writes `data` to a paste target's pipe on a worker thread, so the UI never waits on it.
+fn write_to(pipe: OwnedFd, data: Arc<Vec<u8>>) {
     runtime().spawn_blocking(move || {
         // The pipe may be non-blocking (Mutter's Xwayland bridge sends one), which would fail as
         // soon as its buffer filled. This thread can wait.
@@ -227,7 +256,7 @@ fn write_to(pipe: OwnedFd, png: Arc<Vec<u8>>) {
         if let Err(err) = blocking {
             tracing::debug!(%err, "could not make a paste target's pipe blocking");
         }
-        if let Err(err) = File::from(pipe).write_all(&png) {
+        if let Err(err) = File::from(pipe).write_all(&data) {
             tracing::debug!(%err, "a paste target stopped reading");
         }
     });
@@ -243,13 +272,17 @@ impl Dispatch<WlDataSource, ()> for State {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            wl_data_source::Event::Send { mime_type, fd } if mime_type == PNG => {
-                let Some(offered) = state.offers.iter_mut().find(|o| &o.source == source) else {
+            wl_data_source::Event::Send { mime_type, fd } => {
+                let Some(offered) = state
+                    .offers
+                    .iter_mut()
+                    .find(|o| &o.source == source && o.mime_types.contains(&mime_type.as_str()))
+                else {
                     return;
                 };
-                match &mut offered.png {
-                    Png::Ready(png) => write_to(fd, png.clone()),
-                    Png::Pending(waiting) => waiting.push(fd),
+                match &mut offered.data {
+                    Data::Ready(data) => write_to(fd, data.clone()),
+                    Data::Pending(waiting) => waiting.push(fd),
                 }
             }
             wl_data_source::Event::Cancelled => {

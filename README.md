@@ -2,7 +2,7 @@
 
 A screenshot utility for Wayland desktops. Capture a region, a window or a whole screen, then save it, upload it to your preferred image hosts, or both, with the image or link copied to your clipboard.
 
-> **Status:** early development. Region, window, monitor and whole-desktop capture work on GNOME through the desktop portal: each capture is copied to the clipboard and saved to `~/Pictures/Tidepool`. Uploads, settings and hotkeys aren't built yet.
+> **Status:** early development. Region, window, monitor and whole-desktop capture work on GNOME through the desktop portal: each capture is saved to `~/Pictures/Tidepool` and copied to the clipboard, or uploaded with a custom HTTP uploader and its link copied. Imgur and S3 uploads, settings, history and hotkeys aren't built yet.
 
 ## Planned features
 
@@ -21,7 +21,7 @@ Tidepool is Wayland only. It targets GNOME, KDE Plasma, Sway and Hyprland.
 
 ## Building from source
 
-You need Rust 1.92 or later, GLib 2.80 or later, GTK 4.18 or later, libadwaita 1.7 or later, the PipeWire development files, libclang (to generate PipeWire's bindings) and `blueprint-compiler`.
+You need Rust 1.95 or later, GLib 2.80 or later, GTK 4.18 or later, libadwaita 1.7 or later, the PipeWire development files, libclang (to generate PipeWire's bindings) and `blueprint-compiler`.
 
 On Ubuntu 26.04:
 
@@ -54,6 +54,15 @@ To adjust the selection before capturing it, add `--confirm`. The selection then
 ### Window
 
 On GNOME, this opens the desktop's screen-sharing dialog: pick a window and share it, or close the dialog to cancel. Tidepool reads one frame of the window and stops sharing at once, so GNOME's screen-sharing indicator only shows for a moment. The capture ends at the window's edge: the shadow that apps with their own title bars draw around themselves is trimmed, and rounded corners stay transparent.
+
+### Uploading
+
+Add `--upload` to any capture, as in `tidepool capture region --upload`, to upload it as well and copy its link instead of the image. Uploaders are set up in `~/.config/tidepool/config.toml`; see [Setting up uploaders](docs/uploaders.md). They're tried in order until one succeeds, and if all of them fail, the image is copied instead. Secrets such as API keys go in the system keyring, not the config file:
+
+```sh
+tidepool secret set my-host     # prompts for the secret without showing it
+tidepool secret remove my-host
+```
 
 ### Every mode
 

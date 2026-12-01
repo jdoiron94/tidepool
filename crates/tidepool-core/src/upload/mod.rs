@@ -1,0 +1,240 @@
+//! Uploading captures to image hosts through a prioritized fallback chain (ADR-0006): each
+//! enabled uploader is tried in order, with its own timeout and retries, until one succeeds.
+
+mod http;
+pub mod template;
+
+use std::{sync::Arc, time::Duration};
+
+use reqwest::{Client, StatusCode};
+
+pub use self::http::{BodyKind, HttpConfig, HttpMethod, HttpUploader};
+use self::template::RenderError;
+use crate::secrets::Secrets;
+
+/// An encoded image to upload.
+#[derive(Debug, Clone)]
+pub struct Image {
+    pub bytes: Arc<Vec<u8>>,
+    pub file_name: String,
+    pub mime: &'static str,
+}
+
+/// A finished upload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Uploaded {
+    pub url: String,
+    /// A link that deletes the upload, if the host gave one.
+    pub deletion_url: Option<String>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum UploadError {
+    #[error("{0}")]
+    Config(String),
+    #[error("{0}")]
+    Template(#[from] RenderError),
+    #[error("{}", describe(.0))]
+    Request(reqwest::Error),
+    #[error("the server answered {status}: {detail}")]
+    Status { status: StatusCode, detail: String },
+    #[error("the response didn't contain a link: {0}")]
+    NoLink(String),
+}
+
+impl UploadError {
+    /// Wraps a request error without its URL, which may hold a secret.
+    fn request(err: reqwest::Error) -> Self {
+        Self::Request(err.without_url())
+    }
+
+    /// Whether trying again might succeed: the connection failed or timed out, or the server is
+    /// busy or broken for now.
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            Self::Request(err) => err.is_timeout() || err.is_connect() || err.is_request(),
+            Self::Status { status, .. } => {
+                status.is_server_error()
+                    || *status == StatusCode::TOO_MANY_REQUESTS
+                    || *status == StatusCode::REQUEST_TIMEOUT
+            }
+            Self::Config(_) | Self::Template(_) | Self::NoLink(_) => false,
+        }
+    }
+}
+
+/// A request error with its root cause, such as “error sending request: Connection refused”.
+/// reqwest's own message leaves the cause out.
+fn describe(err: &reqwest::Error) -> String {
+    let mut root = None;
+    let mut source = std::error::Error::source(err);
+    while let Some(cause) = source {
+        root = Some(cause);
+        source = cause.source();
+    }
+    match root {
+        Some(cause) => format!("{err}: {cause}"),
+        None => err.to_string(),
+    }
+}
+
+/// An upload method.
+#[derive(Debug, Clone)]
+pub enum Uploader {
+    Http(HttpUploader),
+}
+
+impl Uploader {
+    fn secret_names(&self) -> Vec<&str> {
+        match self {
+            Self::Http(uploader) => uploader.secret_names().collect(),
+        }
+    }
+
+    async fn upload(
+        &self,
+        client: &Client,
+        image: &Image,
+        secrets: &Secrets,
+        timeout: Duration,
+    ) -> Result<Uploaded, UploadError> {
+        match self {
+            Self::Http(uploader) => uploader.upload(client, image, secrets, timeout).await,
+        }
+    }
+}
+
+/// An uploader with its place in the chain.
+#[derive(Debug, Clone)]
+pub struct ChainEntry {
+    pub name: String,
+    pub timeout: Duration,
+    /// How many times to try again after a failure that might not happen twice.
+    pub retries: u32,
+    pub uploader: Uploader,
+}
+
+/// The uploaders to try, in order.
+#[derive(Debug, Clone)]
+pub struct Chain {
+    entries: Vec<ChainEntry>,
+    retry_delay: Duration,
+}
+
+/// The upload that worked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Success {
+    pub uploader: String,
+    pub uploaded: Uploaded,
+}
+
+/// Every uploader failed. Holds each one's last error, in the order they were tried.
+#[derive(Debug, thiserror::Error)]
+#[error("{}", self.summary())]
+pub struct ChainFailed {
+    pub failures: Vec<(String, UploadError)>,
+}
+
+impl ChainFailed {
+    fn summary(&self) -> String {
+        match self.failures.as_slice() {
+            [] => "no uploaders are set up".to_owned(),
+            [(name, err)] => format!("{name}: {err}"),
+            failures => {
+                let each: Vec<String> = failures
+                    .iter()
+                    .map(|(name, err)| format!("{name}: {err}"))
+                    .collect();
+                format!("every uploader failed ({})", each.join("; "))
+            }
+        }
+    }
+}
+
+impl Chain {
+    /// How long to wait before the first retry. Each later retry waits one step longer.
+    const RETRY_DELAY: Duration = Duration::from_secs(1);
+
+    pub fn new(entries: Vec<ChainEntry>) -> Self {
+        Self {
+            entries,
+            retry_delay: Self::RETRY_DELAY,
+        }
+    }
+
+    /// Changes the wait before retrying, for tests.
+    pub fn with_retry_delay(mut self, delay: Duration) -> Self {
+        self.retry_delay = delay;
+        self
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The secrets any uploader in the chain refers to.
+    pub fn secret_names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self
+            .entries
+            .iter()
+            .flat_map(|entry| entry.uploader.secret_names())
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
+    /// Uploads `image` with the first uploader that succeeds.
+    pub async fn upload(
+        &self,
+        client: &Client,
+        image: &Image,
+        secrets: &Secrets,
+    ) -> Result<Success, ChainFailed> {
+        let mut failures = Vec::new();
+        for entry in &self.entries {
+            match self.try_entry(entry, client, image, secrets).await {
+                Ok(uploaded) => {
+                    tracing::info!(
+                        uploader = entry.name,
+                        url = uploaded.url,
+                        "uploaded the capture"
+                    );
+                    return Ok(Success {
+                        uploader: entry.name.clone(),
+                        uploaded,
+                    });
+                }
+                Err(err) => {
+                    tracing::warn!(uploader = entry.name, %err, "upload failed");
+                    failures.push((entry.name.clone(), err));
+                }
+            }
+        }
+        Err(ChainFailed { failures })
+    }
+
+    async fn try_entry(
+        &self,
+        entry: &ChainEntry,
+        client: &Client,
+        image: &Image,
+        secrets: &Secrets,
+    ) -> Result<Uploaded, UploadError> {
+        let mut attempt = 0;
+        loop {
+            let result = entry
+                .uploader
+                .upload(client, image, secrets, entry.timeout)
+                .await;
+            match result {
+                Err(err) if err.is_retryable() && attempt < entry.retries => {
+                    attempt += 1;
+                    tracing::debug!(uploader = entry.name, attempt, %err, "retrying the upload");
+                    tokio::time::sleep(self.retry_delay * attempt).await;
+                }
+                result => return result,
+            }
+        }
+    }
+}

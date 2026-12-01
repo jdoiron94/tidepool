@@ -14,9 +14,28 @@ pub struct Cli {
 pub enum Command {
     /// Take a screenshot.
     Capture {
+        /// Also upload the capture, and copy its link instead of the image. Uploaders are set up
+        /// in ~/.config/tidepool/config.toml.
+        #[arg(long, global = true)]
+        upload: bool,
         #[command(subcommand)]
         mode: CaptureMode,
     },
+    /// Store or remove a secret that uploaders refer to as {secret:NAME}. Secrets are kept in
+    /// the system keyring, never in the config file.
+    Secret {
+        #[command(subcommand)]
+        action: SecretAction,
+    },
+}
+
+#[derive(Debug, Subcommand, PartialEq)]
+pub enum SecretAction {
+    /// Store a secret, typed without being shown or piped to standard input. Replaces any secret
+    /// already stored under NAME.
+    Set { name: String },
+    /// Remove a secret.
+    Remove { name: String },
 }
 
 #[derive(Debug, Subcommand, PartialEq)]
@@ -65,6 +84,7 @@ mod tests {
         assert_eq!(
             cli.command,
             Some(Command::Capture {
+                upload: false,
                 mode: CaptureMode::Region { confirm: false }
             })
         );
@@ -76,9 +96,50 @@ mod tests {
         assert_eq!(
             cli.command,
             Some(Command::Capture {
+                upload: false,
                 mode: CaptureMode::Region { confirm: true }
             })
         );
+    }
+
+    #[test]
+    fn upload_goes_before_or_after_the_mode() {
+        for args in [
+            ["tidepool", "capture", "--upload", "window"],
+            ["tidepool", "capture", "window", "--upload"],
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            assert_eq!(
+                cli.command,
+                Some(Command::Capture {
+                    upload: true,
+                    mode: CaptureMode::Window
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn parses_secret_commands() {
+        let set = Cli::try_parse_from(["tidepool", "secret", "set", "host"]).unwrap();
+        assert_eq!(
+            set.command,
+            Some(Command::Secret {
+                action: SecretAction::Set {
+                    name: "host".to_owned()
+                }
+            })
+        );
+        let remove = Cli::try_parse_from(["tidepool", "secret", "remove", "host"]).unwrap();
+        assert_eq!(
+            remove.command,
+            Some(Command::Secret {
+                action: SecretAction::Remove {
+                    name: "host".to_owned()
+                }
+            })
+        );
+        assert!(Cli::try_parse_from(["tidepool", "secret", "set"]).is_err());
     }
 
     #[test]
@@ -89,7 +150,13 @@ mod tests {
             ("window", CaptureMode::Window),
         ] {
             let cli = Cli::try_parse_from(["tidepool", "capture", name]).unwrap();
-            assert_eq!(cli.command, Some(Command::Capture { mode }));
+            assert_eq!(
+                cli.command,
+                Some(Command::Capture {
+                    upload: false,
+                    mode
+                })
+            );
         }
     }
 

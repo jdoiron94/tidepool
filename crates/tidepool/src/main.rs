@@ -3,7 +3,9 @@ mod cli;
 mod clipboard;
 mod flash;
 mod runtime;
+mod secret;
 mod selector;
+mod upload;
 mod window;
 
 use std::{cell::Cell, rc::Rc};
@@ -31,6 +33,15 @@ struct Invocations {
 
 fn main() -> glib::ExitCode {
     init_logging();
+    // Secrets are read from this process's terminal, so these commands run here rather than in
+    // the primary instance.
+    if let Ok(Cli {
+        command: Some(Command::Secret { action }),
+    }) = Cli::try_parse()
+    {
+        return secret::run(action);
+    }
+
     gio::resources_register_include!("tidepool.gresource")
         .expect("failed to register bundled resources");
 
@@ -107,19 +118,31 @@ fn handle_command_line(
             app.activate();
             glib::ExitCode::SUCCESS
         }
-        Some(Command::Capture { mode }) => {
+        Some(Command::Secret { .. }) => {
+            // Handled in `main` before a command line can be forwarded.
+            cmdline.printerr_literal("tidepool: secret commands can't be forwarded\n");
+            glib::ExitCode::FAILURE
+        }
+        Some(Command::Capture { upload, mode }) => {
             if invocations.capturing.replace(true) {
                 cmdline.printerr_literal("tidepool: a capture is already in progress\n");
                 return glib::ExitCode::FAILURE;
             }
             let is_remote = cmdline.is_remote();
             let invocations = invocations.clone();
-            capture::run_for_command_line(app, cmdline, capture_mode(mode), move |status| {
-                invocations.capturing.set(false);
-                if !is_remote {
-                    invocations.local_status.set(Some(status));
-                }
-            });
+            let options = capture::Options { upload };
+            capture::run_for_command_line(
+                app,
+                cmdline,
+                capture_mode(mode),
+                options,
+                move |status| {
+                    invocations.capturing.set(false);
+                    if !is_remote {
+                        invocations.local_status.set(Some(status));
+                    }
+                },
+            );
             glib::ExitCode::SUCCESS
         }
     }

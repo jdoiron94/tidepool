@@ -1,8 +1,8 @@
 //! Capture workflows: capture the desktop and keep the part the mode asks for, or capture a
-//! window, then copy the image to the clipboard and save it as a PNG.
+//! window, then save it as a PNG and copy it to the clipboard, or upload it and copy the link.
 //!
-//! Until workflows and settings exist (ADR-0003), every capture is copied and saved to
-//! `~/Pictures/Tidepool`.
+//! Until workflows and settings exist (ADR-0003), every capture is saved to `~/Pictures/Tidepool`,
+//! and uploading is chosen with `--upload`.
 
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 
@@ -12,6 +12,7 @@ use image::RgbaImage;
 use tidepool_capture::{
     CaptureBackend, CaptureError, DesktopImage, MonitorImage, MonitorLayout, PortalBackend, Rect,
 };
+use tidepool_core::upload::Success;
 use tokio::sync::oneshot;
 
 use crate::{
@@ -19,7 +20,10 @@ use crate::{
     flash::Flash,
     runtime::runtime,
     selector::{self, CaptureOn},
+    upload,
 };
+
+const NO_FOCUS: &str = "Tidepool's window didn't get keyboard focus in time";
 
 /// What to capture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,12 +38,32 @@ pub enum Mode {
     Window,
 }
 
+/// What to do with a capture besides saving it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Options {
+    /// Upload it, and copy the link instead of the image.
+    pub upload: bool,
+}
+
+/// How a capture ended. Wherever a capture was taken, it was saved at `path`, and `not_copied`
+/// says why nothing is on the clipboard, if nothing is.
 #[derive(Debug)]
 pub enum Outcome {
-    /// The capture was saved at `path`. `not_copied` says why it isn't on the clipboard, if it
-    /// isn't.
+    /// The image was copied.
     Saved {
         path: PathBuf,
+        not_copied: Option<String>,
+    },
+    /// The capture was uploaded and its link copied.
+    Uploaded {
+        path: PathBuf,
+        success: Success,
+        not_copied: Option<String>,
+    },
+    /// Every upload failed, so the image was copied instead.
+    UploadFailed {
+        path: PathBuf,
+        error: String,
         not_copied: Option<String>,
     },
     Cancelled,
@@ -48,7 +72,11 @@ pub enum Outcome {
 /// A copy made, or the reason it couldn't be.
 type Copied = Result<Offer, String>;
 
-pub async fn capture(app: &adw::Application, mode: Mode) -> anyhow::Result<Outcome> {
+pub async fn capture(
+    app: &adw::Application,
+    mode: Mode,
+    options: Options,
+) -> anyhow::Result<Outcome> {
     let display = gdk::Display::default().context("there is no display to capture")?;
     let monitors = monitors(&display);
     anyhow::ensure!(!monitors.is_empty(), "no monitors are connected");
@@ -62,23 +90,29 @@ pub async fn capture(app: &adw::Application, mode: Mode) -> anyhow::Result<Outco
 
     // Everything is captured before any Tidepool window opens, so the user's windows are shown as
     // they were, still focused. The copy is made while a Tidepool window has focus, and that
-    // window closes straight away.
+    // window closes straight away. An upload copies its link once it's done instead.
+    let copy_image = !options.upload;
     let (image, copied) = match mode {
         Mode::Region(capture_on) => {
             let frames = capture_desktop(backend).await?.split(&layouts)?;
-            match select_region(app, &monitors, frames, capture_on, &clipboard).await {
+            match select_region(app, &monitors, frames, capture_on, &clipboard, copy_image).await {
                 Some(selected) => selected,
                 None => return Ok(Outcome::Cancelled),
             }
         }
         Mode::Desktop => {
             let desktop = capture_desktop(backend).await?;
-            (desktop.image, copy_through_flash(app, &clipboard).await)
+            let copied = match copy_image {
+                true => Some(copy_through_flash(app, &clipboard).await),
+                false => None,
+            };
+            (desktop.image, copied)
         }
         Mode::Monitor => {
             let mut frames = capture_desktop(backend).await?.split(&layouts)?;
+            // Opened even without a copy to make: it tells which monitor the pointer is on.
             let flash = Flash::open(app, true).await;
-            let copied = copy(&clipboard);
+            let copied = copy_image.then(|| copy(&clipboard));
             let monitor = monitor_index(&monitors, flash.monitor());
             drop(flash);
             (frames.swap_remove(monitor).image, copied)
@@ -93,7 +127,11 @@ pub async fn capture(app: &adw::Application, mode: Mode) -> anyhow::Result<Outco
                 Err(CaptureError::Cancelled) => return Ok(Outcome::Cancelled),
                 Err(err) => return Err(err.into()),
             };
-            (image, copy_through_flash(app, &clipboard).await)
+            let copied = match copy_image {
+                true => Some(copy_through_flash(app, &clipboard).await),
+                false => None,
+            };
+            (image, copied)
         }
     };
 
@@ -101,17 +139,62 @@ pub async fn capture(app: &adw::Application, mode: Mode) -> anyhow::Result<Outco
         .spawn_blocking(move || tidepool_core::output::encode_png(&image))
         .await??;
     let png = Arc::new(png);
-    let not_copied = match copied {
+    let not_copied = copied.and_then(|copied| provide(copied, &png, app));
+    let path = save(png.clone()).await?;
+    tracing::info!(path = %path.display(), "saved the capture");
+    if !options.upload {
+        return Ok(Outcome::Saved { path, not_copied });
+    }
+
+    let file_name = path.file_name().map_or_else(
+        || "capture.png".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    match upload::upload(png.clone(), file_name).await {
+        Ok(success) => {
+            let not_copied = copy_text_through_flash(app, &clipboard, &success.uploaded.url)
+                .await
+                .err();
+            Ok(Outcome::Uploaded {
+                path,
+                success,
+                not_copied,
+            })
+        }
+        Err(err) => {
+            // The capture still ends up on the clipboard, as an image.
+            let not_copied = provide(copy_through_flash(app, &clipboard).await, &png, app);
+            Ok(Outcome::UploadFailed {
+                path,
+                error: format!("{err:#}"),
+                not_copied,
+            })
+        }
+    }
+}
+
+/// Hands the encoded image to the copy made for it, or returns why there's none.
+fn provide(copied: Copied, png: &Arc<Vec<u8>>, app: &adw::Application) -> Option<String> {
+    match copied {
         Ok(offer) => {
             offer.provide(png.clone(), app.hold());
             None
         }
         Err(reason) => Some(reason),
-    };
+    }
+}
 
-    let path = save(png).await?;
-    tracing::info!(path = %path.display(), copied = not_copied.is_none(), "saved the capture");
-    Ok(Outcome::Saved { path, not_copied })
+/// Copies `text` through a flash window.
+async fn copy_text_through_flash(
+    app: &adw::Application,
+    clipboard: &Result<Clipboard, String>,
+    text: &str,
+) -> Result<(), String> {
+    let clipboard = clipboard.as_ref().map_err(Clone::clone)?;
+    let flash = Flash::open(app, false).await;
+    let copied = clipboard.copy_text(text, app.hold());
+    drop(flash);
+    copied.then_some(()).ok_or_else(|| NO_FOCUS.to_owned())
 }
 
 async fn capture_desktop(backend: PortalBackend) -> anyhow::Result<DesktopImage> {
@@ -137,18 +220,19 @@ fn copy(clipboard: &Result<Clipboard, String>) -> Copied {
         .as_ref()
         .map_err(Clone::clone)?
         .offer_png()
-        .ok_or_else(|| "Tidepool's window didn't get keyboard focus in time".to_owned())
+        .ok_or_else(|| NO_FOCUS.to_owned())
 }
 
-/// Shows the region selector and returns the selected image and its copy, or `None` if the user
-/// cancelled.
+/// Shows the region selector and returns the selected image, and its copy if `copy_image`, or
+/// `None` if the user cancelled.
 async fn select_region(
     app: &adw::Application,
     monitors: &[gdk::Monitor],
     frames: Vec<MonitorImage>,
     capture_on: CaptureOn,
     clipboard: &Result<Clipboard, String>,
-) -> Option<(RgbaImage, Copied)> {
+    copy_image: bool,
+) -> Option<(RgbaImage, Option<Copied>)> {
     let frames = Rc::new(frames);
     let clipboard = clipboard.clone();
     let (selected, selection) = oneshot::channel();
@@ -164,7 +248,7 @@ async fn select_region(
                 // Runs while the selector still has focus.
                 let picked = selection.and_then(|s| {
                     let image = frames[s.monitor].crop(s.rect)?;
-                    Some((image, copy(&clipboard)))
+                    Some((image, copy_image.then(|| copy(&clipboard))))
                 });
                 let _ = selected.send(picked);
             }
@@ -237,6 +321,7 @@ pub fn run_for_command_line(
     app: &adw::Application,
     cmdline: &gio::ApplicationCommandLine,
     mode: Mode,
+    options: Options,
     on_finished: impl FnOnce(u8) + 'static,
 ) {
     let app = app.clone();
@@ -246,15 +331,50 @@ pub fn run_for_command_line(
     let hold = app.hold();
     glib::spawn_future_local(async move {
         let _hold = hold;
-        let status: u8 = match capture(&app, mode).await {
-            Ok(Outcome::Saved { path, not_copied }) => {
+        let not_copied = |reason: Option<String>| {
+            if let Some(reason) = reason {
+                cmdline.printerr_literal(&format!(
+                    "tidepool: nothing was copied to the clipboard: {reason}\n"
+                ));
+            }
+        };
+        let status: u8 = match capture(&app, mode, options).await {
+            Ok(Outcome::Saved {
+                path,
+                not_copied: reason,
+            }) => {
                 cmdline.print_literal(&format!("{}\n", path.display()));
-                if let Some(reason) = not_copied {
-                    cmdline.printerr_literal(&format!(
-                        "tidepool: the capture wasn't copied to the clipboard: {reason}\n"
-                    ));
-                }
+                not_copied(reason);
                 0
+            }
+            Ok(Outcome::Uploaded {
+                path,
+                success,
+                not_copied: reason,
+            }) => {
+                // Only the link goes to standard output, so scripts can use it directly.
+                cmdline.print_literal(&format!("{}\n", success.uploaded.url));
+                tracing::info!(uploader = success.uploader, path = %path.display(), "uploaded");
+                if let Some(deletion) = &success.uploaded.deletion_url {
+                    cmdline.printerr_literal(&format!("tidepool: delete it with {deletion}\n"));
+                }
+                not_copied(reason);
+                0
+            }
+            Ok(Outcome::UploadFailed {
+                path,
+                error,
+                not_copied: reason,
+            }) => {
+                cmdline.print_literal(&format!("{}\n", path.display()));
+                let fallback = match reason {
+                    None => "; the image was copied instead",
+                    Some(_) => "",
+                };
+                cmdline
+                    .printerr_literal(&format!("tidepool: the upload failed{fallback}: {error}\n"));
+                not_copied(reason);
+                1
             }
             Ok(Outcome::Cancelled) => {
                 cmdline.printerr_literal("tidepool: capture cancelled\n");
