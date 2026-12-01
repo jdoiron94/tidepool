@@ -2,7 +2,7 @@
 
 A screenshot utility for Wayland desktops. Capture a region, a window or a whole screen, then save it, upload it to your preferred image hosts, or both, with the image or link copied to your clipboard.
 
-> **Status:** early development. Region, window, monitor and whole-desktop capture work on GNOME through the desktop portal: each capture is saved to `~/Pictures/Tidepool` and copied to the clipboard, or uploaded with a custom HTTP uploader and its link copied. Imgur and S3 uploads, settings, history and hotkeys aren't built yet.
+> **Status:** early development. Region, window, monitor and whole-desktop capture work on GNOME through the desktop portal: each capture is saved to `~/Pictures/Tidepool` and copied to the clipboard, or uploaded with a custom HTTP uploader and its link copied. A notification shows how each capture went. Imgur and S3 uploads, settings, history and hotkeys aren't built yet.
 
 ## Planned features
 
@@ -36,6 +36,18 @@ Then build and run:
 cargo run -p tidepool
 ```
 
+### Installing
+
+`cargo run` is enough to try Tidepool, but GNOME only shows its notifications once its launcher is installed. Meson installs Tidepool with its launcher and the D-Bus service file that lets notification buttons start it:
+
+```sh
+sudo apt install meson ninja-build
+meson setup _build --prefix ~/.local
+meson install -C _build
+```
+
+This puts `tidepool` in `~/.local/bin`, which needs to be on your `PATH`. Ubuntu's default `~/.profile` adds it at login if the folder exists.
+
 ## Usage
 
 ```sh
@@ -57,12 +69,22 @@ On GNOME, this opens the desktop's screen-sharing dialog: pick a window and shar
 
 ### Uploading
 
-Add `--upload` to any capture, as in `tidepool capture region --upload`, to upload it as well and copy its link instead of the image. Uploaders are set up in `~/.config/tidepool/config.toml`; see [Setting up uploaders](docs/uploaders.md). They're tried in order until one succeeds, and if all of them fail, the image is copied instead. Secrets such as API keys go in the system keyring, not the config file:
+Add `--upload` to any capture, as in `tidepool capture region --upload`, to upload it as well and copy its link instead of the image. Uploaders are set up in `~/.config/tidepool/config.toml`; see [Setting up uploaders](docs/uploaders.md). They're tried in order until one succeeds. If all of them fail, the image is copied instead, and the notification offers to retry. Secrets such as API keys go in the system keyring, not the config file:
 
 ```sh
 tidepool secret set my-host     # prompts for the secret without showing it
 tidepool secret remove my-host
 ```
+
+### Notifications
+
+A notification shows each finished capture. Click it to open the image, or the link if the capture was uploaded. Its button depends on how the capture went:
+
+- **Saved:** Show in Files shows the image in your file manager.
+- **Uploaded:** Copy Link copies the link again.
+- **Upload failed:** Retry uploads the saved image again and copies its link.
+
+The buttons still work after Tidepool has exited: clicking one starts it again. Add `--no-notify` to a capture to skip its notification. On GNOME, notifications only appear once Tidepool is installed with its launcher; see [Installing](#installing).
 
 ### Every mode
 

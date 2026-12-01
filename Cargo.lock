@@ -2763,6 +2763,7 @@ name = "tidepool"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "ashpd",
  "clap",
  "gdk4-wayland",
  "gio",

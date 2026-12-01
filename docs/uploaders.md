@@ -1,6 +1,6 @@
 # Setting up uploaders
 
-Uploaders are set up in `~/.config/tidepool/config.toml` (or `$XDG_CONFIG_HOME/tidepool/config.toml`). Until there's a settings window, this file is the only way to set them up. `tidepool capture <mode> --upload` tries each enabled uploader in the order they're listed, and the first that succeeds wins ([ADR-0006](adr/0006-upload-fallback-chain.md)). Its link is copied to the clipboard and printed. If every uploader fails, the image is copied instead and each failure is reported. The capture is always saved to `~/Pictures/Tidepool` as well, so nothing is lost.
+Uploaders are set up in `~/.config/tidepool/config.toml` (or `$XDG_CONFIG_HOME/tidepool/config.toml`). Until there's a settings window, this file is the only way to set them up. `tidepool capture <mode> --upload` tries each enabled uploader in the order they're listed, and the first that succeeds wins ([ADR-0006](adr/0006-upload-fallback-chain.md)). Its link is copied to the clipboard and printed. If every uploader fails, the image is copied instead, each failure is reported, and the notification's Retry button uploads the saved capture again. The capture is always saved to `~/Pictures/Tidepool` as well, so nothing is lost.
 
 The file never holds secrets such as API keys. Store them in the system keyring with `tidepool secret set NAME` and refer to them as `{secret:NAME}`.
 
@@ -60,7 +60,7 @@ The custom HTTP uploader works with almost any host. Its settings use the same n
 | `arguments` | Extra fields in a multipart form. | none |
 | `file_form_name` | The form field the image goes in. | `file` |
 | `url` | Where the link is in the response. | `{response}` |
-| `deletion_url` | Where a link that deletes the upload is in the response. | none |
+| `deletion_url` | Where a link that deletes the upload is in the response. It's ignored unless it's an `http` or `https` link. | none |
 | `error_message` | What to show from a failed response. | the start of the response |
 
 The upload counts as successful when the server answers with a `2xx` status and `url` gives an `http` or `https` link.

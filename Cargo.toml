@@ -17,7 +17,7 @@ opt-level = 2
 [workspace.dependencies]
 adw = { package = "libadwaita", version = "0.9", features = ["v1_7"] }
 anyhow = "1"
-ashpd = { version = "0.14", default-features = false, features = ["tokio", "screencast", "screenshot"] }
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "open_uri", "screencast", "screenshot"] }
 clap = { version = "4.6", features = ["derive"] }
 gdk-wayland = { package = "gdk4-wayland", version = "0.11", features = ["v4_18", "wayland_crate"] }
 # Listed only to enable GLib 2.80 APIs (command-line output and `done()`) through gtk::gio.

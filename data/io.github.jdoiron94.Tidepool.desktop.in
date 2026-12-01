@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Tidepool
+GenericName=Screenshot Tool
+Comment=Capture your screen, then save or upload it
+Exec=@bindir@/tidepool
+Icon=@app_id@
+Terminal=false
+Type=Application
+Categories=GTK;Utility;
+Keywords=screenshot;capture;screen;upload;clipboard;
+StartupNotify=true
+DBusActivatable=true

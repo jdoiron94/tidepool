@@ -1,0 +1,26 @@
+data_conf = configuration_data()
+data_conf.set('app_id', app_id)
+data_conf.set('bindir', bindir)
+
+# GNOME only shows notifications from apps with a launcher.
+desktop_file = configure_file(
+  input: '@0@.desktop.in'.format(app_id),
+  output: '@0@.desktop'.format(app_id),
+  configuration: data_conf,
+  install: true,
+  install_dir: datadir / 'applications',
+)
+
+# Lets a click on a notification start Tidepool when it isn't running.
+configure_file(
+  input: '@0@.service.in'.format(app_id),
+  output: '@0@.service'.format(app_id),
+  configuration: data_conf,
+  install: true,
+  install_dir: datadir / 'dbus-1' / 'services',
+)
+
+desktop_file_validate = find_program('desktop-file-validate', required: false)
+if desktop_file_validate.found()
+  test('validate-desktop-file', desktop_file_validate, args: [desktop_file])
+endif

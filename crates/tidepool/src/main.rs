@@ -2,6 +2,7 @@ mod capture;
 mod cli;
 mod clipboard;
 mod flash;
+mod notify;
 mod runtime;
 mod secret;
 mod selector;
@@ -53,6 +54,7 @@ fn main() -> glib::ExitCode {
         .build();
     let invocations = Rc::new(Invocations::default());
 
+    notify::install_actions(&app);
     app.connect_activate(present_main_window);
     app.connect_command_line(glib::clone!(
         #[strong]
@@ -74,6 +76,12 @@ fn init_logging() {
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
         .init();
+}
+
+/// `text` with any NUL replaced, so it can be passed to GLib, which panics on a string containing
+/// one. Error messages can quote a server's response, which might.
+pub fn glib_text(text: &str) -> String {
+    text.replace('\0', "\u{FFFD}")
 }
 
 fn present_main_window(app: &adw::Application) {
@@ -123,14 +131,21 @@ fn handle_command_line(
             cmdline.printerr_literal("tidepool: secret commands can't be forwarded\n");
             glib::ExitCode::FAILURE
         }
-        Some(Command::Capture { upload, mode }) => {
+        Some(Command::Capture {
+            upload,
+            no_notify,
+            mode,
+        }) => {
             if invocations.capturing.replace(true) {
                 cmdline.printerr_literal("tidepool: a capture is already in progress\n");
                 return glib::ExitCode::FAILURE;
             }
             let is_remote = cmdline.is_remote();
             let invocations = invocations.clone();
-            let options = capture::Options { upload };
+            let options = capture::Options {
+                upload,
+                notify: !no_notify,
+            };
             capture::run_for_command_line(
                 app,
                 cmdline,

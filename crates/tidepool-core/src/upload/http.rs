@@ -212,29 +212,38 @@ impl HttpUploader {
 
         let link = self.url.render_response(&response)?;
         let link = link.trim();
-        let url = Url::parse(link)
-            .ok()
-            .filter(|url| matches!(url.scheme(), "http" | "https"))
-            .ok_or_else(|| UploadError::NoLink(excerpt(link)))?;
         let deletion_url = self.deletion_url.as_ref().and_then(|template| {
             template
                 .render_response(&response)
                 .inspect_err(|err| tracing::debug!(%err, "no deletion link in the response"))
                 .ok()
-                .map(|link| link.trim().to_owned())
-                .filter(|link| !link.is_empty())
+                .and_then(|link| web_link(&link))
         });
         Ok(Uploaded {
-            url: url.to_string(),
+            url: web_link(link).ok_or_else(|| UploadError::NoLink(excerpt(link)))?,
             deletion_url,
         })
     }
 }
 
-/// The start of a response, on one line, for error messages.
+/// `text` as an `http` or `https` link, normalized, or `None` if it isn't one. A parsed URL has
+/// no control characters, so it's safe to print and to pass to C APIs.
+fn web_link(text: &str) -> Option<String> {
+    Url::parse(text.trim())
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .map(String::from)
+}
+
+/// The start of a response, on one line, for error messages. Control characters are dropped: a
+/// response could otherwise put terminal escape sequences or NUL bytes into a message.
 fn excerpt(text: &str) -> String {
     const LIMIT: usize = 200;
-    let line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let printable: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let line: String = printable.split_whitespace().collect::<Vec<_>>().join(" ");
     match line.char_indices().nth(LIMIT) {
         Some((end, _)) => format!("{}…", &line[..end]),
         None if line.is_empty() => "(empty response)".to_owned(),
@@ -245,6 +254,24 @@ fn excerpt(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn excerpts_drop_control_characters() {
+        assert_eq!(
+            excerpt("bad\0bytes \x1b[31mred\x1b[0m"),
+            "bad bytes [31mred [0m"
+        );
+    }
+
+    #[test]
+    fn only_web_links_count() {
+        assert_eq!(
+            web_link(" https://x.example/a \n").as_deref(),
+            Some("https://x.example/a")
+        );
+        assert_eq!(web_link("ftp://x.example/a"), None);
+        assert_eq!(web_link("not a link"), None);
+    }
 
     #[test]
     fn excerpts_are_one_short_line() {

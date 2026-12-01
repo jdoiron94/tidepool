@@ -18,6 +18,9 @@ pub enum Command {
         /// in ~/.config/tidepool/config.toml.
         #[arg(long, global = true)]
         upload: bool,
+        /// Don't show a desktop notification when the capture is done.
+        #[arg(long, global = true)]
+        no_notify: bool,
         #[command(subcommand)]
         mode: CaptureMode,
     },
@@ -85,6 +88,7 @@ mod tests {
             cli.command,
             Some(Command::Capture {
                 upload: false,
+                no_notify: false,
                 mode: CaptureMode::Region { confirm: false }
             })
         );
@@ -97,6 +101,7 @@ mod tests {
             cli.command,
             Some(Command::Capture {
                 upload: false,
+                no_notify: false,
                 mode: CaptureMode::Region { confirm: true }
             })
         );
@@ -113,10 +118,24 @@ mod tests {
                 cli.command,
                 Some(Command::Capture {
                     upload: true,
+                    no_notify: false,
                     mode: CaptureMode::Window
                 })
             );
         }
+    }
+
+    #[test]
+    fn notifications_can_be_turned_off() {
+        let cli = Cli::try_parse_from(["tidepool", "capture", "desktop", "--no-notify"]).unwrap();
+        assert_eq!(
+            cli.command,
+            Some(Command::Capture {
+                upload: false,
+                no_notify: true,
+                mode: CaptureMode::Desktop
+            })
+        );
     }
 
     #[test]
@@ -154,6 +173,7 @@ mod tests {
                 cli.command,
                 Some(Command::Capture {
                     upload: false,
+                    no_notify: false,
                     mode
                 })
             );

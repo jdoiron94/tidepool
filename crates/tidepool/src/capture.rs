@@ -4,7 +4,11 @@
 //! Until workflows and settings exist (ADR-0003), every capture is saved to `~/Pictures/Tidepool`,
 //! and uploading is chosen with `--upload`.
 
-use std::{path::PathBuf, rc::Rc, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+};
 
 use anyhow::Context as _;
 use gtk::{gdk, gio, glib, prelude::*};
@@ -18,6 +22,7 @@ use tokio::sync::oneshot;
 use crate::{
     clipboard::{Clipboard, Offer},
     flash::Flash,
+    glib_text, notify,
     runtime::runtime,
     selector::{self, CaptureOn},
     upload,
@@ -43,6 +48,8 @@ pub enum Mode {
 pub struct Options {
     /// Upload it, and copy the link instead of the image.
     pub upload: bool,
+    /// Show a desktop notification when it's done.
+    pub notify: bool,
 }
 
 /// How a capture ended. Wherever a capture was taken, it was saved at `path`, and `not_copied`
@@ -82,8 +89,7 @@ pub async fn capture(
     anyhow::ensure!(!monitors.is_empty(), "no monitors are connected");
     let layouts: Vec<MonitorLayout> = monitors.iter().enumerate().map(layout).collect();
     // Connected before any Tidepool window opens, so it sees the keyboard focus arrive.
-    let clipboard =
-        Clipboard::get().map_err(|err| format!("the clipboard is unavailable: {err:#}"));
+    let clipboard = clipboard();
 
     let backend = PortalBackend::new();
     tracing::debug!(backend = backend.name(), ?mode, ?layouts, "capturing");
@@ -146,29 +152,60 @@ pub async fn capture(
         return Ok(Outcome::Saved { path, not_copied });
     }
 
+    Ok(upload_and_copy(app, &clipboard, png, path).await)
+}
+
+/// Uploads the PNG of a capture saved at `path` again, after an upload failed.
+pub async fn retry_upload(app: &adw::Application, path: &Path) -> anyhow::Result<Outcome> {
+    // Connected before any Tidepool window opens, so it sees the keyboard focus arrive.
+    let clipboard = clipboard();
+    let read_path = path.to_owned();
+    let png = runtime()
+        .spawn_blocking(move || std::fs::read(&read_path))
+        .await?
+        .with_context(|| format!("could not read {}", path.display()))?;
+    Ok(upload_and_copy(app, &clipboard, Arc::new(png), path.to_owned()).await)
+}
+
+/// Copies `text`, such as a link from a notification, through a flash window.
+pub async fn copy_text(app: &adw::Application, text: &str) -> Result<(), String> {
+    copy_text_through_flash(app, &clipboard(), text).await
+}
+
+fn clipboard() -> Result<Clipboard, String> {
+    Clipboard::get().map_err(|err| format!("the clipboard is unavailable: {err:#}"))
+}
+
+/// Uploads the PNG saved at `path` and copies the link or, if every upload fails, the image.
+async fn upload_and_copy(
+    app: &adw::Application,
+    clipboard: &Result<Clipboard, String>,
+    png: Arc<Vec<u8>>,
+    path: PathBuf,
+) -> Outcome {
     let file_name = path.file_name().map_or_else(
         || "capture.png".to_owned(),
         |name| name.to_string_lossy().into_owned(),
     );
     match upload::upload(png.clone(), file_name).await {
         Ok(success) => {
-            let not_copied = copy_text_through_flash(app, &clipboard, &success.uploaded.url)
+            let not_copied = copy_text_through_flash(app, clipboard, &success.uploaded.url)
                 .await
                 .err();
-            Ok(Outcome::Uploaded {
+            Outcome::Uploaded {
                 path,
                 success,
                 not_copied,
-            })
+            }
         }
         Err(err) => {
             // The capture still ends up on the clipboard, as an image.
-            let not_copied = provide(copy_through_flash(app, &clipboard).await, &png, app);
-            Ok(Outcome::UploadFailed {
+            let not_copied = provide(copy_through_flash(app, clipboard).await, &png, app);
+            Outcome::UploadFailed {
                 path,
                 error: format!("{err:#}"),
                 not_copied,
-            })
+            }
         }
     }
 }
@@ -333,17 +370,21 @@ pub fn run_for_command_line(
         let _hold = hold;
         let not_copied = |reason: Option<String>| {
             if let Some(reason) = reason {
-                cmdline.printerr_literal(&format!(
+                cmdline.printerr_literal(&glib_text(&format!(
                     "tidepool: nothing was copied to the clipboard: {reason}\n"
-                ));
+                )));
             }
         };
-        let status: u8 = match capture(&app, mode, options).await {
+        let result = capture(&app, mode, options).await;
+        if options.notify {
+            notify::outcome(&app, &result);
+        }
+        let status: u8 = match result {
             Ok(Outcome::Saved {
                 path,
                 not_copied: reason,
             }) => {
-                cmdline.print_literal(&format!("{}\n", path.display()));
+                cmdline.print_literal(&glib_text(&format!("{}\n", path.display())));
                 not_copied(reason);
                 0
             }
@@ -366,13 +407,14 @@ pub fn run_for_command_line(
                 error,
                 not_copied: reason,
             }) => {
-                cmdline.print_literal(&format!("{}\n", path.display()));
+                cmdline.print_literal(&glib_text(&format!("{}\n", path.display())));
                 let fallback = match reason {
                     None => "; the image was copied instead",
                     Some(_) => "",
                 };
-                cmdline
-                    .printerr_literal(&format!("tidepool: the upload failed{fallback}: {error}\n"));
+                cmdline.printerr_literal(&glib_text(&format!(
+                    "tidepool: the upload failed{fallback}: {error}\n"
+                )));
                 not_copied(reason);
                 1
             }
@@ -382,7 +424,7 @@ pub fn run_for_command_line(
             }
             Err(err) => {
                 tracing::debug!("capture failed: {err:?}");
-                cmdline.printerr_literal(&format!("tidepool: {err:#}\n"));
+                cmdline.printerr_literal(&glib_text(&format!("tidepool: {err:#}\n")));
                 1
             }
         };
