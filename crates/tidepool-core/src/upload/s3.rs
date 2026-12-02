@@ -20,7 +20,7 @@ use crate::secrets::Secrets;
 const SIGNATURE_LIFETIME: Duration = Duration::from_secs(15 * 60);
 
 /// An S3-compatible uploader as written in the config file.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct S3Config {
     /// The service's address, such as `https://s3.us-east-1.amazonaws.com`.
@@ -43,6 +43,23 @@ pub struct S3Config {
     pub path_style: bool,
     /// A canned ACL to give the object, such as `public-read`, for buckets that use ACLs.
     pub acl: Option<String>,
+}
+
+/// Every setting at its default, and empty settings where there's no default.
+impl Default for S3Config {
+    fn default() -> Self {
+        Self {
+            endpoint: String::new(),
+            region: default_region(),
+            bucket: String::new(),
+            access_key_id: String::new(),
+            secret_access_key: String::new(),
+            key: default_key(),
+            public_url: None,
+            path_style: false,
+            acl: None,
+        }
+    }
 }
 
 fn default_region() -> String {

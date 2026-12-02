@@ -30,3 +30,7 @@ The file is the only place uploaders are kept, so the window has to change the f
 - Uploaders written as an inline array (`uploaders = [...]`) instead of `[[uploaders]]` tables can't be reordered or removed from the window. It reports that rather than rewriting them.
 - The window and a text editor can both change the file. Each window change starts from the file on disk, so the worst case is an editor buffer that's out of date, which editors already warn about.
 - Forms that add and edit uploaders use the same editor. They have to keep any setting they don't show.
+
+## Update 2026-12-01
+
+The uploader forms change only the settings whose values changed. A setting written out at its default stays written, and a comment after a value stays when the value changes. Saving a form also removes secrets the uploader stopped using that no other uploader refers to, as removing an uploader does. The ShareX import adds uploaders through the same editor, so there's one way uploaders are written.

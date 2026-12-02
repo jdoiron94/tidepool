@@ -254,7 +254,7 @@ struct Extractor {
 
 impl Extractor {
     fn new(uploader: &str) -> Self {
-        let prefix = slug(uploader);
+        let prefix = secrets::slug(uploader);
         Self {
             prefix: if prefix.is_empty() {
                 "sxcu".to_owned()
@@ -300,7 +300,7 @@ impl Extractor {
     }
 
     fn extract(&mut self, name: &str, value: &str, kind: &str) -> String {
-        let base = format!("{}-{}", self.prefix, slug(name));
+        let base = format!("{}-{}", self.prefix, secrets::slug(name));
         let mut secret = base.clone();
         let mut n = 2;
         while !self.names.insert(secret.clone()) {
@@ -336,19 +336,6 @@ fn is_credential(name: &str, value: &str) -> bool {
     !value.trim().is_empty()
         && !value.contains(['{', '}', '\\'])
         && WORDS.iter().any(|word| name.contains(word))
-}
-
-/// `text` in lowercase with each run of other characters turned into `-`, for secret names.
-fn slug(text: &str) -> String {
-    let mut slug = String::new();
-    for c in text.chars() {
-        if c.is_ascii_alphanumeric() {
-            slug.push(c.to_ascii_lowercase());
-        } else if !slug.ends_with('-') {
-            slug.push('-');
-        }
-    }
-    slug.trim_matches('-').to_owned()
 }
 
 #[cfg(test)]
@@ -501,6 +488,5 @@ mod tests {
         assert!(!is_credential("Accept", "image/png"));
         assert!(!is_credential("token", ""));
         assert!(!is_credential("token", "{secret:t}"));
-        assert_eq!(slug("Example Host (2)!"), "example-host-2");
     }
 }

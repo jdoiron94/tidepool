@@ -3,11 +3,18 @@
 //! config before it's handed over to be written.
 //!
 //! Uploaders are picked by name, which is unique, rather than by position, so a change made by
-//! hand while the settings window is open can't make it change the wrong uploader.
+//! hand while the settings window is open can't make it change the wrong uploader. Changing an
+//! uploader's settings only touches the ones that changed: a setting written out at its default
+//! stays written, and a comment after a value stays when the value changes.
 
-use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, TableLike, value};
+use std::collections::BTreeMap;
 
-use super::{Config, ConfigError, VERSION};
+use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, TableLike, Value, value};
+
+use super::{
+    Config, ConfigError, DEFAULT_RETRIES, DEFAULT_TIMEOUT, UploaderKind, UploaderSettings, VERSION,
+};
+use crate::upload::{HttpConfig, S3Config};
 
 /// A config file being changed.
 #[derive(Debug, Clone)]
@@ -86,6 +93,42 @@ impl ConfigEditor {
         Ok(())
     }
 
+    /// Adds an uploader after the others, so it's tried last.
+    pub fn add_uploader(&mut self, settings: &UploaderSettings) -> Result<(), ConfigError> {
+        let mut table = Table::new();
+        table.insert("name", value(&settings.name));
+        table.insert("type", value(settings.kind.type_name()));
+        apply(&mut table, fields(settings));
+        let root = self.doc.as_table_mut();
+        match root.get_mut("uploaders") {
+            None => {
+                let mut uploaders = ArrayOfTables::new();
+                uploaders.push(table);
+                root.insert("uploaders", Item::ArrayOfTables(uploaders));
+            }
+            Some(_) => self.uploaders()?.push(table),
+        }
+        Ok(())
+    }
+
+    /// Changes the settings of the uploader called `name`, which may include its name. Its type
+    /// can't change.
+    pub fn update_uploader(
+        &mut self,
+        name: &str,
+        settings: &UploaderSettings,
+    ) -> Result<(), ConfigError> {
+        let table = self.uploader(name)?;
+        let kind = settings.kind.type_name();
+        if table.get("type").and_then(Item::as_str) != Some(kind) {
+            return Err(ConfigError::Edit(format!(
+                "“{name}” isn't a `{kind}` uploader"
+            )));
+        }
+        apply(table, fields(settings));
+        Ok(())
+    }
+
     pub fn remove_uploader(&mut self, name: &str) -> Result<(), ConfigError> {
         let index = self.index_of(name)?;
         let uploaders = self.uploaders()?;
@@ -136,6 +179,199 @@ impl ConfigEditor {
     fn uploader(&mut self, name: &str) -> Result<&mut Table, ConfigError> {
         let index = self.index_of(name)?;
         Ok(self.uploaders()?.get_mut(index).expect("index_of found it"))
+    }
+}
+
+/// A setting as a form gives it.
+enum Field<'a> {
+    Value(Value),
+    /// A value that's the default, which is written by leaving the setting out. It stays if it's
+    /// written already.
+    Default(Value),
+    /// An optional setting that's not set.
+    Absent,
+    Map(&'a BTreeMap<String, String>),
+}
+
+impl Field<'_> {
+    fn defaulted(value: impl Into<Value>, is_default: bool) -> Self {
+        match is_default {
+            true => Self::Default(value.into()),
+            false => Self::Value(value.into()),
+        }
+    }
+
+    fn optional(value: Option<&str>) -> Self {
+        value.map_or(Self::Absent, |value| Self::Value(value.into()))
+    }
+}
+
+/// The settings a form shows, in the order a new uploader's are written.
+fn fields(settings: &UploaderSettings) -> Vec<(&'static str, Field<'_>)> {
+    let mut fields = vec![("name", Field::Value(settings.name.as_str().into()))];
+    match &settings.kind {
+        UploaderKind::Http(http) => {
+            let default = HttpConfig::default();
+            fields.extend([
+                (
+                    "request_url",
+                    Field::Value(http.request_url.as_str().into()),
+                ),
+                (
+                    "method",
+                    Field::defaulted(http.method.name(), http.method == default.method),
+                ),
+                ("parameters", Field::Map(&http.parameters)),
+                ("headers", Field::Map(&http.headers)),
+                (
+                    "body",
+                    Field::defaulted(http.body.name(), http.body == default.body),
+                ),
+                ("arguments", Field::Map(&http.arguments)),
+                (
+                    "file_form_name",
+                    Field::defaulted(
+                        http.file_form_name.as_str(),
+                        http.file_form_name == default.file_form_name,
+                    ),
+                ),
+                (
+                    "url",
+                    Field::defaulted(http.url.as_str(), http.url == default.url),
+                ),
+                (
+                    "deletion_url",
+                    Field::optional(http.deletion_url.as_deref()),
+                ),
+                (
+                    "error_message",
+                    Field::optional(http.error_message.as_deref()),
+                ),
+            ]);
+        }
+        UploaderKind::S3(s3) => {
+            let default = S3Config::default();
+            fields.extend([
+                ("endpoint", Field::Value(s3.endpoint.as_str().into())),
+                (
+                    "region",
+                    Field::defaulted(s3.region.as_str(), s3.region == default.region),
+                ),
+                ("bucket", Field::Value(s3.bucket.as_str().into())),
+                (
+                    "path_style",
+                    Field::defaulted(s3.path_style, s3.path_style == default.path_style),
+                ),
+                (
+                    "access_key_id",
+                    Field::Value(s3.access_key_id.as_str().into()),
+                ),
+                (
+                    "secret_access_key",
+                    Field::Value(s3.secret_access_key.as_str().into()),
+                ),
+                (
+                    "key",
+                    Field::defaulted(s3.key.as_str(), s3.key == default.key),
+                ),
+                ("public_url", Field::optional(s3.public_url.as_deref())),
+                ("acl", Field::optional(s3.acl.as_deref())),
+            ]);
+        }
+    }
+    fields.extend([
+        (
+            "timeout",
+            Field::defaulted(
+                i64::try_from(settings.timeout).unwrap_or(i64::MAX),
+                settings.timeout == DEFAULT_TIMEOUT.as_secs(),
+            ),
+        ),
+        (
+            "retries",
+            Field::defaulted(
+                i64::from(settings.retries),
+                settings.retries == DEFAULT_RETRIES,
+            ),
+        ),
+    ]);
+    fields
+}
+
+/// Writes the fields into an uploader's table, touching only what changed. Settings that aren't
+/// fields, such as `enabled`, are left alone.
+fn apply(table: &mut Table, fields: Vec<(&str, Field<'_>)>) {
+    for (key, field) in fields {
+        match field {
+            Field::Value(new) => set_value(table, key, new),
+            Field::Default(new) => {
+                let written = table.get(key).and_then(Item::as_value);
+                if !written.is_some_and(|old| same_value(old, &new)) {
+                    table.remove(key);
+                }
+            }
+            Field::Absent => drop(table.remove(key)),
+            Field::Map(map) => set_map(table, key, map),
+        }
+    }
+}
+
+/// Sets `key` to `new` unless it already has that value, keeping any comment after the old one.
+fn set_value(table: &mut dyn TableLike, key: &str, mut new: Value) {
+    match table.get_mut(key).and_then(Item::as_value_mut) {
+        Some(old) if same_value(old, &new) => {}
+        Some(old) => {
+            *new.decor_mut() = old.decor().clone();
+            *old = new;
+        }
+        None => drop(table.insert(key, Item::Value(new))),
+    }
+}
+
+/// Makes the table under `key`, such as `headers`, hold `map`. A table that ends up empty is
+/// removed, and a new one is written as its own `[uploaders.KEY]` section.
+fn set_map(table: &mut Table, key: &str, map: &BTreeMap<String, String>) {
+    if map.is_empty() {
+        table.remove(key);
+        return;
+    }
+    let inline = table.get(key).and_then(Item::as_inline_table).is_some();
+    match table.get_mut(key).and_then(Item::as_table_like_mut) {
+        Some(written) => {
+            let stale: Vec<String> = written
+                .iter()
+                .map(|(name, _)| name.to_owned())
+                .filter(|name| !map.contains_key(name))
+                .collect();
+            let added = map.keys().any(|name| !written.contains_key(name));
+            for name in &stale {
+                written.remove(name);
+            }
+            for (name, text) in map {
+                set_value(written, name, text.as_str().into());
+            }
+            // Spacing in `{ ... }` is per entry, so entries added or removed leave it uneven.
+            if inline && (added || !stale.is_empty()) {
+                written.fmt();
+            }
+        }
+        None => {
+            let mut section = Table::new();
+            for (name, text) in map {
+                section.insert(name, value(text.as_str()));
+            }
+            table.insert(key, Item::Table(section));
+        }
+    }
+}
+
+/// Whether two values mean the same, however they're written.
+fn same_value(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::String(a), Value::String(b)) => a.value() == b.value(),
+        (Value::Integer(a), Value::Integer(b)) => a.value() == b.value(),
+        (Value::Boolean(a), Value::Boolean(b)) => a.value() == b.value(),
+        _ => false,
     }
 }
 
@@ -293,6 +529,211 @@ request_url = "https://c.example/"
         let mut editor = ConfigEditor::new(Some(text)).unwrap();
         editor.set_save_folder(Some("relative/path")).unwrap();
         assert!(editor.finish().is_err());
+    }
+
+    fn http(name: &str) -> UploaderSettings {
+        UploaderSettings::new(
+            name,
+            UploaderKind::Http(HttpConfig {
+                request_url: "https://d.example/up".to_owned(),
+                headers: BTreeMap::from([(
+                    "Authorization".to_owned(),
+                    "{secret:d-auth}".to_owned(),
+                )]),
+                url: "{json:data.link}".to_owned(),
+                ..HttpConfig::default()
+            }),
+        )
+    }
+
+    fn settings_of(text: &str, name: &str) -> UploaderSettings {
+        Config::parse(text)
+            .unwrap()
+            .uploaders
+            .iter()
+            .find(|uploader| uploader.name == name)
+            .unwrap()
+            .settings()
+    }
+
+    #[test]
+    fn added_uploaders_go_last_with_only_what_isnt_default() {
+        let text = edited(|editor| editor.add_uploader(&http("d")));
+        assert!(text.starts_with(FILE), "{text}");
+        assert_eq!(
+            &text[FILE.len()..],
+            r#"
+[[uploaders]]
+name = "d"
+type = "http"
+request_url = "https://d.example/up"
+url = "{json:data.link}"
+
+[uploaders.headers]
+Authorization = "{secret:d-auth}"
+"#
+        );
+        assert_eq!(names(&text), ["a", "b", "c", "d"]);
+        assert_eq!(settings_of(&text, "d"), http("d"));
+    }
+
+    #[test]
+    fn adding_to_no_file_starts_one() {
+        let mut editor = ConfigEditor::new(None).unwrap();
+        editor.add_uploader(&http("only")).unwrap();
+        let (text, config) = editor.finish().unwrap();
+        assert!(
+            text.starts_with("version = 1\n\n[[uploaders]]\nname = \"only\""),
+            "{text}"
+        );
+        assert_eq!(config.uploaders.len(), 1);
+    }
+
+    #[test]
+    fn added_uploaders_need_their_own_name() {
+        let mut editor = ConfigEditor::new(Some(FILE)).unwrap();
+        editor.add_uploader(&http("a")).unwrap();
+        let err = editor.finish().unwrap_err().to_string();
+        assert!(err.contains("same name"), "{err}");
+    }
+
+    #[test]
+    fn s3_uploaders_are_added_too() {
+        let settings = UploaderSettings::new(
+            "bucket",
+            UploaderKind::S3(S3Config {
+                endpoint: "https://s3.example.com".to_owned(),
+                bucket: "shots".to_owned(),
+                access_key_id: "AKIA".to_owned(),
+                secret_access_key: "{secret:bucket-key}".to_owned(),
+                path_style: true,
+                ..S3Config::default()
+            }),
+        );
+        let text = edited(|editor| editor.add_uploader(&settings));
+        assert!(
+            text.ends_with(
+                "name = \"bucket\"\ntype = \"s3\"\nendpoint = \"https://s3.example.com\"\n\
+                 bucket = \"shots\"\npath_style = true\naccess_key_id = \"AKIA\"\n\
+                 secret_access_key = \"{secret:bucket-key}\"\n"
+            ),
+            "{text}"
+        );
+        assert_eq!(settings_of(&text, "bucket"), settings);
+    }
+
+    #[test]
+    fn updates_only_touch_what_changed() {
+        let file = r#"version = 1
+
+[[uploaders]]
+name = "a"
+type = "http"
+# Where uploads go.
+request_url = "https://a.example/" # the old host
+timeout = 60
+retries = 3
+enabled = false
+
+[uploaders.headers]
+Authorization = "{secret:a}" # mine
+Accept = "*/*"
+"#;
+        let mut settings = settings_of(file, "a");
+        let UploaderKind::Http(http) = &mut settings.kind else {
+            panic!("an http uploader")
+        };
+        http.request_url = "https://new.example/".to_owned();
+        http.headers.remove("Accept");
+        http.headers
+            .insert("X-Album".to_owned(), "shots".to_owned());
+        http.deletion_url = Some("{json:delete}".to_owned());
+        settings.name = "renamed".to_owned();
+        settings.retries = 1;
+
+        let mut editor = ConfigEditor::new(Some(file)).unwrap();
+        editor.update_uploader("a", &settings).unwrap();
+        let (text, config) = editor.finish().unwrap();
+        assert_eq!(
+            text,
+            r#"version = 1
+
+[[uploaders]]
+name = "renamed"
+type = "http"
+# Where uploads go.
+request_url = "https://new.example/" # the old host
+timeout = 60
+enabled = false
+deletion_url = "{json:delete}"
+
+[uploaders.headers]
+Authorization = "{secret:a}" # mine
+X-Album = "shots"
+"#
+        );
+        assert!(!config.uploaders[0].enabled);
+        assert_eq!(config.uploaders[0].settings(), settings);
+    }
+
+    #[test]
+    fn unchanged_settings_leave_the_file_as_it_is() {
+        let mut editor = ConfigEditor::new(Some(FILE)).unwrap();
+        for name in ["a", "b", "c"] {
+            editor
+                .update_uploader(name, &settings_of(FILE, name))
+                .unwrap();
+        }
+        assert_eq!(editor.finish().unwrap().0, FILE);
+    }
+
+    #[test]
+    fn headers_can_be_added_to_an_uploader_without_any() {
+        let mut settings = settings_of(FILE, "c");
+        let UploaderKind::Http(http) = &mut settings.kind else {
+            panic!("an http uploader")
+        };
+        http.headers
+            .insert("Authorization".to_owned(), "{secret:c}".to_owned());
+        let text = edited(|editor| editor.update_uploader("c", &settings));
+        assert!(
+            text.ends_with(
+                "name = \"c\"\ntype = \"http\"\nrequest_url = \"https://c.example/\"\n\n\
+                 [uploaders.headers]\nAuthorization = \"{secret:c}\"\n"
+            ),
+            "{text}"
+        );
+        assert_eq!(settings_of(&text, "c"), settings);
+    }
+
+    #[test]
+    fn inline_headers_stay_inline() {
+        let file = "version = 1\n[[uploaders]]\nname = \"a\"\ntype = \"http\"\nrequest_url = \"https://a.example/\"\nheaders = { A = \"1\", B = \"2\" }\n";
+        let mut settings = settings_of(file, "a");
+        let UploaderKind::Http(http) = &mut settings.kind else {
+            panic!("an http uploader")
+        };
+        http.headers.remove("A");
+        http.headers.insert("C".to_owned(), "3".to_owned());
+        let mut editor = ConfigEditor::new(Some(file)).unwrap();
+        editor.update_uploader("a", &settings).unwrap();
+        let text = editor.finish().unwrap().0;
+        assert!(
+            text.contains("headers = { B = \"2\", C = \"3\" }"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_type_cant_change() {
+        let mut editor = ConfigEditor::new(Some(FILE)).unwrap();
+        let mut settings = UploaderSettings::new("a", UploaderKind::S3(S3Config::default()));
+        settings.name = "a".to_owned();
+        let err = editor
+            .update_uploader("a", &settings)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("isn't a `s3` uploader"), "{err}");
     }
 
     #[test]

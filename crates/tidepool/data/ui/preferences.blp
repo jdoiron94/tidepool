@@ -76,14 +76,14 @@ template $TidepoolPreferences: Adw.PreferencesDialog {
       title: _("Uploaders");
       description: _("Uploads go to the first of these that succeeds");
 
-      header-suffix: Gtk.Button import_button {
-        tooltip-text: _("Import a ShareX Custom Uploader");
+      header-suffix: Gtk.MenuButton add_button {
+        tooltip-text: _("Add an Uploader");
         valign: center;
-        action-name: "preferences.import";
+        menu-model: add_menu;
 
         child: Adw.ButtonContent {
-          icon-name: "document-open-symbolic";
-          label: _("_Import…");
+          icon-name: "list-add-symbolic";
+          label: _("_Add");
           use-underline: true;
         };
 
@@ -94,7 +94,7 @@ template $TidepoolPreferences: Adw.PreferencesDialog {
 
       Adw.ActionRow no_uploaders_row {
         title: _("No Uploaders");
-        subtitle: _("Import a ShareX custom uploader (.sxcu), or add one to the config file");
+        subtitle: _("Add a custom HTTP uploader or S3-compatible storage, or import a ShareX custom uploader (.sxcu)");
 
         styles [
           "dim-label",
@@ -123,6 +123,27 @@ template $TidepoolPreferences: Adw.PreferencesDialog {
           action-name: "preferences.open-config";
         }
       }
+    }
+  }
+}
+
+menu add_menu {
+  section {
+    item {
+      label: _("_HTTP Uploader…");
+      action: "preferences.add-http";
+    }
+
+    item {
+      label: _("_S3-Compatible Storage…");
+      action: "preferences.add-s3";
+    }
+  }
+
+  section {
+    item {
+      label: _("_Import ShareX Uploader…");
+      action: "preferences.import";
     }
   }
 }

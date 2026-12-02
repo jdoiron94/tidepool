@@ -9,6 +9,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 use adw::{prelude::*, subclass::prelude::*};
@@ -25,6 +26,7 @@ use crate::{
     config_file::{self, Naming},
     glib_text,
     runtime::runtime,
+    uploader_form::UploaderForm,
 };
 
 mod imp {
@@ -67,6 +69,8 @@ mod imp {
         pub monitor: RefCell<Option<gio::FileMonitor>>,
         /// Set while the widgets are filled in from the config, so that isn't taken for a change.
         pub loading: Cell<bool>,
+        /// The form adding or changing an uploader, while it's open.
+        pub form: RefCell<Option<Rc<UploaderForm>>>,
     }
 
     #[glib::object_subclass]
@@ -94,6 +98,12 @@ mod imp {
             });
             klass.install_action_async("preferences.import", None, |dialog, _, _| async move {
                 dialog.import().await;
+            });
+            klass.install_action("preferences.add-http", None, |dialog, _, _| {
+                dialog.open_form(UploaderForm::new_http);
+            });
+            klass.install_action("preferences.add-s3", None, |dialog, _, _| {
+                dialog.open_form(UploaderForm::new_s3);
             });
         }
 
@@ -144,6 +154,8 @@ impl TidepoolPreferences {
 
     fn setup(&self) {
         let imp = self.imp();
+        // Escape and the close button cancel an open form rather than close Preferences.
+        self.connect_close_attempt(|dialog| dialog.close_form());
         imp.config_file_row.set_subtitle(&glib_text(&display_path(
             &config_file::path(),
             &glib::home_dir(),
@@ -380,25 +392,21 @@ impl TidepoolPreferences {
             .build();
         row.add_suffix(&menu_button);
 
-        if !secret_names.is_empty() {
-            add_action(
-                &actions,
-                "secrets",
-                true,
-                glib::clone!(
-                    #[weak(rename_to = dialog)]
-                    self,
-                    #[strong]
-                    name,
-                    #[strong]
-                    secret_names,
-                    move || dialog.show_secrets(&name, &secret_names)
-                ),
-            );
-            row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
-            row.set_activatable(true);
-            row.set_action_name(Some("uploader.secrets"));
-        }
+        add_action(
+            &actions,
+            "edit",
+            true,
+            glib::clone!(
+                #[weak(rename_to = dialog)]
+                self,
+                #[strong]
+                name,
+                move || dialog.edit_uploader(&name)
+            ),
+        );
+        row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+        row.set_activatable(true);
+        row.set_action_name(Some("uploader.edit"));
 
         UploaderRow {
             name,
@@ -532,129 +540,174 @@ impl TidepoolPreferences {
         let Some(config) = self.edit(|editor| editor.remove_uploader(name)) else {
             return;
         };
+        if let Err(err) = self.remove_unused_secrets(used, &config).await {
+            let body = format!("{err}. Remove them with “tidepool secret remove”.");
+            return self.report("Couldn't Remove Its Secrets", &body);
+        }
+        self.toast(&format!("Removed “{name}”"));
+    }
+
+    /// Removes the secrets in `used` that no uploader in `config` refers to any more, so no
+    /// credential is left in the keyring with nothing to use it. Returns how many it removed.
+    async fn remove_unused_secrets(
+        &self,
+        used: Vec<String>,
+        config: &Config,
+    ) -> Result<usize, String> {
         let still_used: HashSet<String> = config.uploaders.iter().flat_map(secret_names).collect();
         let unused: Vec<String> = used
             .into_iter()
             .filter(|secret| !still_used.contains(secret))
             .collect();
-        if !unused.is_empty() {
-            let names = unused.clone();
-            let removed = runtime().spawn(async move {
-                for name in &names {
-                    secrets::remove(name).await?;
-                }
-                Ok::<_, secrets::SecretError>(())
-            });
-            match removed.await {
-                Ok(Ok(())) => {
-                    if let Some(stored) = self.imp().stored.borrow_mut().as_mut() {
-                        for name in &unused {
-                            stored.remove(name);
-                        }
-                    }
-                }
-                Ok(Err(err)) => {
-                    let body = format!("{err}. Remove them with “tidepool secret remove”.");
-                    self.report("Couldn't Remove Its Secrets", &body);
-                    return;
-                }
-                Err(err) => {
-                    self.report("Couldn't Remove Its Secrets", &err.to_string());
-                    return;
-                }
+        if unused.is_empty() {
+            return Ok(0);
+        }
+        let names = unused.clone();
+        let removed = runtime().spawn(async move {
+            for name in &names {
+                secrets::remove(name).await?;
+            }
+            Ok::<_, secrets::SecretError>(())
+        });
+        match removed.await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => return Err(err.to_string()),
+            Err(err) => return Err(err.to_string()),
+        }
+        if let Some(stored) = self.imp().stored.borrow_mut().as_mut() {
+            for name in &unused {
+                stored.remove(name);
             }
         }
-        self.toast(&format!("Removed “{name}”"));
+        Ok(unused.len())
     }
 
-    /// Shows a page for storing the secrets an uploader refers to.
-    fn show_secrets(&self, uploader: &str, names: &[String]) {
-        let group = adw::PreferencesGroup::builder()
-            .title("Secrets")
-            .description(
-                "Kept in the system keyring, never in the config file. Type a value and press \
-                 Enter to store it, replacing any stored before.",
-            )
-            .build();
-        for secret in names {
-            let row = adw::PasswordEntryRow::builder()
-                .title(glib_text(secret))
-                .use_markup(false)
-                .show_apply_button(true)
-                .build();
-            let status = gtk::Image::new();
-            let stored = self
-                .imp()
-                .stored
-                .borrow()
-                .as_ref()
-                .map(|stored| stored.contains(secret));
-            show_stored(&status, stored);
-            row.add_suffix(&status);
-            row.connect_apply(glib::clone!(
-                #[weak(rename_to = dialog)]
-                self,
-                #[strong]
-                secret,
-                #[weak]
-                status,
-                move |row| {
-                    let value = row.text().to_string();
-                    if value.is_empty() {
-                        return;
-                    }
-                    glib::spawn_future_local(glib::clone!(
-                        #[weak]
-                        row,
-                        #[strong]
-                        secret,
-                        async move {
-                            dialog.store_secret(&row, &status, secret, value).await;
-                        }
-                    ));
-                }
-            ));
-            group.add(&row);
+    fn edit_uploader(&self, name: &str) {
+        let settings = self
+            .imp()
+            .config
+            .borrow()
+            .as_ref()
+            .and_then(|config| config.uploaders.iter().find(|u| u.name == name))
+            .map(UploaderConfig::settings);
+        match settings {
+            Some(settings) => {
+                self.open_form(move || UploaderForm::existing(settings));
+            }
+            None => self.reload(),
         }
-        let page = adw::PreferencesPage::new();
-        page.add(&group);
-        let view = adw::ToolbarView::new();
-        view.add_top_bar(&adw::HeaderBar::new());
-        view.set_content(Some(&page));
-        let subpage = adw::NavigationPage::builder()
-            .title(glib_text(uploader))
-            .child(&view)
-            .build();
-        self.push_subpage(&subpage);
     }
 
-    async fn store_secret(
-        &self,
-        row: &adw::PasswordEntryRow,
-        status: &gtk::Image,
-        name: String,
-        value: String,
-    ) {
-        let stored = runtime().spawn({
-            let name = name.clone();
-            async move { secrets::store(&name, &value).await }
+    fn open_form(&self, build: impl FnOnce() -> Rc<UploaderForm>) {
+        let imp = self.imp();
+        if imp.form.borrow().is_some() {
+            return;
+        }
+        let form = build();
+        form.cancel_button.connect_clicked(glib::clone!(
+            #[weak(rename_to = dialog)]
+            self,
+            move |_| dialog.close_form()
+        ));
+        let weak = Rc::downgrade(&form);
+        form.save_button.connect_clicked(glib::clone!(
+            #[weak(rename_to = dialog)]
+            self,
+            move |_| {
+                if let Some(form) = weak.upgrade() {
+                    let dialog = dialog.clone();
+                    glib::spawn_future_local(async move { dialog.save_form(&form).await });
+                }
+            }
+        ));
+        self.push_subpage(&form.page);
+        self.set_can_close(false);
+        imp.form.replace(Some(form));
+    }
+
+    fn close_form(&self) {
+        if self.imp().form.take().is_some() {
+            self.pop_subpage();
+        }
+        self.set_can_close(true);
+    }
+
+    /// Stores the form's secrets and writes its settings. The change is tried before any secret
+    /// is stored, so a mistake in the form leaves the keyring alone.
+    async fn save_form(&self, form: &Rc<UploaderForm>) {
+        let answer = match form.answer() {
+            Ok(answer) => answer,
+            Err(problem) => return form.show_problem(Some(&problem)),
+        };
+        let change = |editor: &mut ConfigEditor| match &form.original {
+            Some(name) => editor.update_uploader(name, &answer.settings),
+            None => editor.add_uploader(&answer.settings),
+        };
+        let tried = (|| -> anyhow::Result<()> {
+            let mut editor = ConfigEditor::new(config_file::read()?.as_deref())?;
+            change(&mut editor)?;
+            editor.finish()?;
+            Ok(())
+        })();
+        if let Err(err) = tried {
+            return form.show_problem(Some(&first_line(&format!("{err:#}"))));
+        }
+        form.show_problem(None);
+
+        form.save_button.set_sensitive(false);
+        let secrets = answer.secrets.clone();
+        let stored = runtime().spawn(async move {
+            for (name, value) in &secrets {
+                secrets::store(name, value).await?;
+            }
+            Ok::<_, secrets::SecretError>(())
         });
         let failed = match stored.await {
             Ok(Ok(())) => None,
             Ok(Err(err)) => Some(err.to_string()),
             Err(err) => Some(err.to_string()),
         };
+        form.save_button.set_sensitive(true);
         if let Some(err) = failed {
-            self.report("Couldn't Store the Secret", &err);
+            return form.show_problem(Some(&format!("Couldn't store a secret: {err}")));
+        }
+
+        // What the uploader used before, to remove what it no longer does.
+        let used: Vec<String> = form
+            .original
+            .as_ref()
+            .and_then(|name| {
+                let rows = self.imp().uploader_rows.borrow();
+                let row = rows.iter().find(|row| &row.name == name)?;
+                Some(row.secret_names.clone())
+            })
+            .unwrap_or_default();
+        // Read again, in case the file changed while the secrets were stored.
+        let Some(config) = self.edit(change) else {
             return;
+        };
+        self.close_form();
+        let verb = if form.original.is_some() {
+            "Saved"
+        } else {
+            "Added"
+        };
+        let name = &answer.settings.name;
+        match self.remove_unused_secrets(used, &config).await {
+            Ok(0) => self.toast(&format!("{verb} “{name}”")),
+            Ok(1) => self.toast(&format!(
+                "{verb} “{name}” and removed the secret it no longer uses"
+            )),
+            Ok(n) => self.toast(&format!(
+                "{verb} “{name}” and removed {n} secrets it no longer uses"
+            )),
+            Err(err) => self.report(
+                "Couldn't Remove Unused Secrets",
+                &format!("{err}. Remove them with “tidepool secret remove”."),
+            ),
         }
-        row.set_text("");
-        show_stored(status, Some(true));
-        if let Some(stored) = self.imp().stored.borrow_mut().as_mut() {
-            stored.insert(name.clone());
-        }
-        self.show_secret_status();
-        self.toast(&format!("Stored “{name}” in the keyring"));
+        // The uploader may now refer to secrets that weren't looked up before.
+        self.read_keyring(&config);
     }
 
     async fn import(&self) {
@@ -817,25 +870,6 @@ fn add_action(
     action.set_enabled(enabled);
     action.connect_activate(move |_, _| activate());
     group.add_action(&action);
-}
-
-fn show_stored(status: &gtk::Image, stored: Option<bool>) {
-    let (icon, tip) = match stored {
-        Some(true) => ("object-select-symbolic", "Stored"),
-        Some(false) => (
-            "dialog-warning-symbolic",
-            "Not stored, so uploads with this uploader fail",
-        ),
-        None => ("", ""),
-    };
-    status.set_icon_name(Some(icon));
-    status.set_tooltip_text(Some(tip));
-    status.set_visible(stored.is_some());
-    status.update_property(&[gtk::accessible::Property::Description(tip)]);
-    match stored {
-        Some(false) => status.add_css_class("warning"),
-        _ => status.remove_css_class("warning"),
-    }
 }
 
 /// The secrets an uploader refers to, each once, in the order they appear.

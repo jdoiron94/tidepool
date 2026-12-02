@@ -10,7 +10,7 @@ use std::{
 use anyhow::Context as _;
 use gtk::glib;
 use tidepool_core::{
-    config::{self, Config, General},
+    config::{Config, General, UploaderKind, UploaderSettings, edit::ConfigEditor},
     secrets, sxcu,
 };
 
@@ -192,7 +192,12 @@ pub async fn import(file: PathBuf, naming: Naming<'_>) -> anyhow::Result<Importe
             clash.name
         );
     }
-    let updated = config::add_http_uploader(existing.as_deref(), &imported.name, &imported.config)?;
+    let mut editor = ConfigEditor::new(existing.as_deref())?;
+    editor.add_uploader(&UploaderSettings::new(
+        &imported.name,
+        UploaderKind::Http(imported.config.clone()),
+    ))?;
+    let (updated, _) = editor.finish()?;
 
     // Secrets first: if the config can't be written, they're removed again.
     let stored = match imported.secrets.is_empty() {

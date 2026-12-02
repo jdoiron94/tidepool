@@ -8,7 +8,7 @@ use reqwest::{
     header::{CONTENT_TYPE, HeaderName, HeaderValue},
     multipart::{Form, Part},
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use super::{
     Image, UploadError, Uploaded, excerpt, read_body,
@@ -16,61 +16,61 @@ use super::{
 };
 use crate::secrets::Secrets;
 
-/// A custom HTTP uploader as written in the config file. Settings left at their defaults aren't
-/// written out.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+/// A custom HTTP uploader as written in the config file.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HttpConfig {
     pub request_url: String,
-    #[serde(default, skip_serializing_if = "is_default")]
+    #[serde(default)]
     pub method: HttpMethod,
     /// Query parameters added to the request URL.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default)]
     pub parameters: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default)]
     pub headers: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "is_default")]
+    #[serde(default)]
     pub body: BodyKind,
     /// Extra form fields sent with a multipart upload.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default)]
     pub arguments: BTreeMap<String, String>,
     /// The form field the image is sent in, for a multipart upload.
-    #[serde(
-        default = "default_file_form_name",
-        skip_serializing_if = "is_default_file_form_name"
-    )]
+    #[serde(default = "default_file_form_name")]
     pub file_form_name: String,
     /// Where the link to the upload is in the response.
-    #[serde(default = "default_url", skip_serializing_if = "is_default_url")]
+    #[serde(default = "default_url")]
     pub url: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub deletion_url: Option<String>,
     /// What to show from a failed response. Without it, the start of the response is shown.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub error_message: Option<String>,
+}
+
+/// Every setting at its default, and an empty request URL, which has none.
+impl Default for HttpConfig {
+    fn default() -> Self {
+        Self {
+            request_url: String::new(),
+            method: HttpMethod::default(),
+            parameters: BTreeMap::new(),
+            headers: BTreeMap::new(),
+            body: BodyKind::default(),
+            arguments: BTreeMap::new(),
+            file_form_name: default_file_form_name(),
+            url: default_url(),
+            deletion_url: None,
+            error_message: None,
+        }
+    }
 }
 
 fn default_file_form_name() -> String {
     "file".to_owned()
 }
 
-fn is_default_file_form_name(name: &str) -> bool {
-    name == "file"
-}
-
 fn default_url() -> String {
     "{response}".to_owned()
 }
 
-fn is_default_url(url: &str) -> bool {
-    url == "{response}"
-}
-
-fn is_default<T: Default + PartialEq>(value: &T) -> bool {
-    *value == T::default()
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum HttpMethod {
     #[default]
@@ -79,8 +79,21 @@ pub enum HttpMethod {
     Patch,
 }
 
+impl HttpMethod {
+    pub const ALL: [Self; 3] = [Self::Post, Self::Put, Self::Patch];
+
+    /// As written in the config file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Post => "POST",
+            Self::Put => "PUT",
+            Self::Patch => "PATCH",
+        }
+    }
+}
+
 /// How the image is sent.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BodyKind {
     /// As a file field in a `multipart/form-data` form, with the arguments as other fields.
@@ -88,6 +101,16 @@ pub enum BodyKind {
     Multipart,
     /// As the whole request body.
     Binary,
+}
+
+impl BodyKind {
+    /// As written in the config file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Multipart => "multipart",
+            Self::Binary => "binary",
+        }
+    }
 }
 
 /// A custom HTTP uploader, with its templates parsed.

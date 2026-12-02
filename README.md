@@ -69,7 +69,7 @@ On GNOME, this opens the desktop's screen-sharing dialog: pick a window and shar
 
 ### Uploading
 
-Add `--upload` to any capture, as in `tidepool capture region --upload`, to upload it as well and copy its link instead of the image. Uploaders are listed in Preferences, where they can be turned on and off, reordered and removed, and where their secrets are stored. They're set up in `~/.config/tidepool/config.toml`; see [Setting up uploaders](docs/uploaders.md). A ShareX custom uploader can be imported from Preferences or with `tidepool uploader import FILE.sxcu`. They're tried in order until one succeeds. If all of them fail, the image is copied instead, and the notification offers to retry. Secrets such as API keys go in the system keyring, not the config file:
+Add `--upload` to any capture, as in `tidepool capture region --upload`, to upload it as well and copy its link instead of the image. Uploaders are set up in Preferences, where they can be added, edited, turned on and off, reordered and removed, and where their secrets are stored. They're kept in `~/.config/tidepool/config.toml`; see [Setting up uploaders](docs/uploaders.md). A ShareX custom uploader can be imported from Preferences or with `tidepool uploader import FILE.sxcu`. They're tried in order until one succeeds. If all of them fail, the image is copied instead, and the notification offers to retry. Secrets such as API keys go in the system keyring, not the config file:
 
 ```sh
 tidepool secret set my-host     # prompts for the secret without showing it

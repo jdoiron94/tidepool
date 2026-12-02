@@ -46,6 +46,31 @@ pub fn is_valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
+/// `text` in lowercase with each run of other characters turned into `-`, for secret names.
+pub fn slug(text: &str) -> String {
+    let mut slug = String::new();
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    slug.trim_matches('-').to_owned()
+}
+
+/// A name for the secret an uploader keeps for one of its settings, such as
+/// `my-bucket-secret-access-key`.
+pub fn secret_name(uploader: &str, setting: &str) -> String {
+    let prefix = slug(uploader);
+    let prefix = if prefix.is_empty() {
+        "uploader".to_owned()
+    } else {
+        prefix
+    };
+    format!("{prefix}-{}", slug(setting))
+}
+
 fn attributes(name: &str) -> [(&str, &str); 2] {
     [("application", APPLICATION), ("name", name)]
 }
@@ -114,6 +139,20 @@ pub async fn remove(name: &str) -> Result<bool, SecretError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secret_names_come_from_the_uploader_and_setting() {
+        assert_eq!(slug("Example Host (2)!"), "example-host-2");
+        assert_eq!(
+            secret_name("My Bucket", "secret access key"),
+            "my-bucket-secret-access-key"
+        );
+        assert_eq!(secret_name("☁️", "token"), "uploader-token");
+        assert!(is_valid_name(&secret_name(
+            "R2 (work)",
+            "secret_access_key"
+        )));
+    }
 
     #[test]
     fn secret_names() {

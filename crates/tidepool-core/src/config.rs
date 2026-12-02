@@ -27,7 +27,7 @@
 
 use std::{collections::HashSet, path::Path, path::PathBuf, time::Duration};
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 use crate::upload::{Chain, ChainEntry, HttpConfig, HttpUploader, S3Config, S3Uploader, Uploader};
 
@@ -87,6 +87,60 @@ pub struct UploaderConfig {
     pub timeout: Duration,
     pub retries: u32,
     pub uploader: Uploader,
+    /// The uploader's own settings as written, which `uploader` was built from.
+    pub kind: UploaderKind,
+}
+
+impl UploaderConfig {
+    /// What a form shows for the uploader.
+    pub fn settings(&self) -> UploaderSettings {
+        UploaderSettings {
+            name: self.name.clone(),
+            timeout: self.timeout.as_secs(),
+            retries: self.retries,
+            kind: self.kind.clone(),
+        }
+    }
+}
+
+/// Everything about an uploader that the forms which add and change uploaders show: all of it
+/// but whether it's turned on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UploaderSettings {
+    pub name: String,
+    /// Seconds to wait for each attempt.
+    pub timeout: u64,
+    pub retries: u32,
+    pub kind: UploaderKind,
+}
+
+impl UploaderSettings {
+    /// Settings for a new uploader, with the default timeout and retries.
+    pub fn new(name: impl Into<String>, kind: UploaderKind) -> Self {
+        Self {
+            name: name.into(),
+            timeout: DEFAULT_TIMEOUT.as_secs(),
+            retries: DEFAULT_RETRIES,
+            kind,
+        }
+    }
+}
+
+/// An uploader's own settings, as written in the config file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UploaderKind {
+    Http(HttpConfig),
+    S3(S3Config),
+}
+
+impl UploaderKind {
+    /// The uploader's `type` in the config file.
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Self::Http(_) => "http",
+            Self::S3(_) => "s3",
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -109,8 +163,6 @@ pub enum ConfigError {
     },
     #[error("[general]: {0}")]
     General(String),
-    #[error("could not write the uploader as TOML: {0}")]
-    Write(#[from] toml::ser::Error),
     #[error("{0}")]
     Edit(String),
 }
@@ -228,42 +280,6 @@ impl Config {
     }
 }
 
-/// The text of a config file with an `http` uploader added after the others, so it's tried last.
-/// `existing` is the file's current text, or `None` if there's no file yet. The rest of the file,
-/// comments included, is kept as it is, and the result is read back to check it.
-pub fn add_http_uploader(
-    existing: Option<&str>,
-    name: &str,
-    uploader: &HttpConfig,
-) -> Result<String, ConfigError> {
-    #[derive(Serialize)]
-    struct Entry<'a> {
-        name: &'a str,
-        #[serde(rename = "type")]
-        kind: &'static str,
-        #[serde(flatten)]
-        uploader: &'a HttpConfig,
-    }
-    #[derive(Serialize)]
-    struct File<'a> {
-        uploaders: [Entry<'a>; 1],
-    }
-    let entry = toml::to_string(&File {
-        uploaders: [Entry {
-            name,
-            kind: "http",
-            uploader,
-        }],
-    })?;
-    let start = match existing.map(str::trim_end) {
-        Some(text) if !text.is_empty() => text.to_owned(),
-        _ => format!("version = {VERSION}"),
-    };
-    let text = format!("{start}\n\n{entry}");
-    Config::parse(&text)?;
-    Ok(text)
-}
-
 /// Reads one `[[uploaders]]` table. The common settings and the type's own settings are read
 /// separately so that each rejects keys it doesn't know.
 fn parse_uploader(mut table: toml::Table, position: usize) -> Result<UploaderConfig, ConfigError> {
@@ -288,18 +304,20 @@ fn parse_uploader(mut table: toml::Table, position: usize) -> Result<UploaderCon
         return Err(problem("the name is empty".to_owned()));
     }
 
-    let uploader = match common.kind.as_str() {
+    let (uploader, kind) = match common.kind.as_str() {
         "http" => {
             let config: HttpConfig = table
                 .try_into()
                 .map_err(|err: toml::de::Error| problem(err.message().to_owned()))?;
-            Uploader::Http(HttpUploader::new(&config).map_err(|err| problem(err.to_string()))?)
+            let uploader = HttpUploader::new(&config).map_err(|err| problem(err.to_string()))?;
+            (Uploader::Http(uploader), UploaderKind::Http(config))
         }
         "s3" => {
             let config: S3Config = table
                 .try_into()
                 .map_err(|err: toml::de::Error| problem(err.message().to_owned()))?;
-            Uploader::S3(S3Uploader::new(&config).map_err(|err| problem(err.to_string()))?)
+            let uploader = S3Uploader::new(&config).map_err(|err| problem(err.to_string()))?;
+            (Uploader::S3(uploader), UploaderKind::S3(config))
         }
         other => {
             return Err(problem(format!(
@@ -313,35 +331,13 @@ fn parse_uploader(mut table: toml::Table, position: usize) -> Result<UploaderCon
         timeout: common.timeout.map_or(DEFAULT_TIMEOUT, Duration::from_secs),
         retries: common.retries.unwrap_or(DEFAULT_RETRIES),
         uploader,
+        kind,
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use super::*;
-    use crate::upload::{BodyKind, HttpMethod};
-
-    fn imported() -> HttpConfig {
-        HttpConfig {
-            request_url: "https://b.example/up".to_owned(),
-            method: HttpMethod::Put,
-            parameters: BTreeMap::new(),
-            headers: BTreeMap::from([
-                ("Authorization".to_owned(), "{secret:b-auth}".to_owned()),
-                ("X-Album".to_owned(), "shots".to_owned()),
-            ]),
-            body: BodyKind::Multipart,
-            arguments: BTreeMap::new(),
-            file_form_name: "image".to_owned(),
-            url: "{json:data.link}".to_owned(),
-            deletion_url: None,
-            error_message: Some("{json:error}".to_owned()),
-        }
-    }
-
-    const FIRST: &str = "# Mine\nversion = 1\n\n[[uploaders]]\nname = \"first\"\ntype = \"http\"\nrequest_url = \"https://a.example/\"\n";
 
     #[test]
     fn general_settings_have_defaults() {
@@ -375,50 +371,6 @@ mod tests {
     #[test]
     fn unknown_general_settings_are_mistakes() {
         assert!(Config::parse("version = 1\n[general]\nnotify = true").is_err());
-    }
-
-    #[test]
-    fn added_uploaders_go_last_and_keep_the_rest_of_the_file() {
-        let text = add_http_uploader(Some(FIRST), "second", &imported()).unwrap();
-        assert_eq!(
-            text,
-            format!(
-                "{}\n\n{}",
-                FIRST.trim_end(),
-                r#"[[uploaders]]
-name = "second"
-type = "http"
-request_url = "https://b.example/up"
-method = "PUT"
-file_form_name = "image"
-url = "{json:data.link}"
-error_message = "{json:error}"
-
-[uploaders.headers]
-Authorization = "{secret:b-auth}"
-X-Album = "shots"
-"#
-            )
-        );
-        let config = Config::parse(&text).unwrap();
-        let names: Vec<_> = config.uploaders.iter().map(|u| u.name.as_str()).collect();
-        assert_eq!(names, ["first", "second"]);
-    }
-
-    #[test]
-    fn adding_to_no_file_starts_one() {
-        let text = add_http_uploader(None, "only", &imported()).unwrap();
-        assert!(
-            text.starts_with("version = 1\n\n[[uploaders]]\nname = \"only\""),
-            "{text}"
-        );
-        assert_eq!(Config::parse(&text).unwrap().uploaders.len(), 1);
-    }
-
-    #[test]
-    fn added_uploaders_need_their_own_name() {
-        let err = add_http_uploader(Some(FIRST), "first", &imported()).unwrap_err();
-        assert!(err.to_string().contains("same name"), "{err}");
     }
 
     fn error(text: &str) -> String {

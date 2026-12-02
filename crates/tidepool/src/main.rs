@@ -9,6 +9,7 @@ mod runtime;
 mod secret;
 mod selector;
 mod upload;
+mod uploader_form;
 mod uploaders;
 mod window;
 
