@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use reqwest::{Client, Url, header::CONTENT_TYPE};
-use rusty_s3::{Bucket, Credentials, S3Action as _, UrlStyle, actions::PutObject};
+use rusty_s3::{Bucket, BucketError, Credentials, S3Action as _, UrlStyle, actions::PutObject};
 use serde::Deserialize;
 
 use super::{
@@ -93,6 +93,14 @@ impl S3Uploader {
         }
         let style = match config.path_style {
             true => UrlStyle::Path,
+            // `web_url` checked there's a host, so one that isn't a domain is an IP address.
+            false if endpoint.domain().is_none() => {
+                return Err(TemplateError::invalid(
+                    &config.endpoint,
+                    "the endpoint is an IP address, so the bucket can't go in its host name: \
+                     turn on path-style addressing (`path_style = true`)",
+                ));
+            }
             false => UrlStyle::VirtualHost,
         };
         let bucket = Bucket::new(
@@ -101,11 +109,18 @@ impl S3Uploader {
             config.bucket.clone(),
             config.region.clone(),
         )
-        .map_err(|err| {
-            TemplateError::invalid(
+        .map_err(|err| match err {
+            // The endpoint's host is valid, so the bucket's name is what didn't fit in it.
+            BucketError::ParseError(_) => TemplateError::invalid(
+                &config.bucket,
+                "the bucket's name can't go in a host name, which takes lowercase letters, \
+                 numbers, hyphens and dots: rename the bucket or turn on path-style addressing \
+                 (`path_style = true`)",
+            ),
+            _ => TemplateError::invalid(
                 &config.endpoint,
-                &format!("can't address the bucket there: {err:?}"),
-            )
+                &format!("can't address the bucket there: {err}"),
+            ),
         })?;
         let secret_access_key = request(&config.secret_access_key)?;
         if secret_access_key.secret_names().next().is_none() {
@@ -307,6 +322,42 @@ mod tests {
         assert!(S3Uploader::new(&config).is_err());
         config.endpoint = "ftp://s3.example.com".to_owned();
         assert!(S3Uploader::new(&config).is_err());
+    }
+
+    #[test]
+    fn ip_address_endpoints_need_path_style() {
+        for endpoint in ["http://127.0.0.1:9000", "http://[::1]:9000"] {
+            let mut config = config("");
+            config.endpoint = endpoint.to_owned();
+            let err = S3Uploader::new(&config).unwrap_err().to_string();
+            assert_eq!(
+                err,
+                format!(
+                    "`{endpoint}`: the endpoint is an IP address, so the bucket can't go in its \
+                     host name: turn on path-style addressing (`path_style = true`)"
+                )
+            );
+            config.path_style = true;
+            let uploader = S3Uploader::new(&config).unwrap();
+            assert_eq!(uploader.link("a.png"), format!("{endpoint}/shots/a.png"));
+        }
+    }
+
+    #[test]
+    fn bucket_names_must_fit_in_a_host_name_without_path_style() {
+        for bucket in ["Shots", "my shots", "shots:1"] {
+            let mut config = config("");
+            config.bucket = bucket.to_owned();
+            let err = S3Uploader::new(&config).unwrap_err().to_string();
+            assert!(
+                err.starts_with(&format!(
+                    "`{bucket}`: the bucket's name can't go in a host name"
+                )),
+                "{err}"
+            );
+            config.path_style = true;
+            assert!(S3Uploader::new(&config).is_ok(), "{bucket}");
+        }
     }
 
     #[test]

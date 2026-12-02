@@ -95,7 +95,7 @@ The `s3` uploader puts the capture in a bucket on Amazon S3 or any storage with 
 | `secret_access_key` | The secret access key. It must come from the keyring, written as `{secret:NAME}`. | required |
 | `key` | The object's name in the bucket. It can include folders and placeholders, as in `screenshots/{filename}`. | `{filename}` |
 | `public_url` | The address the bucket's objects are served from, such as a custom domain. The link is this address followed by the key. | the object's address in the bucket |
-| `path_style` | `true` puts the bucket in the path (`https://host/bucket/key`) instead of the host name (`https://bucket.host/key`). MinIO and Garage usually need this. | `false` |
+| `path_style` | `true` puts the bucket in the path (`https://host/bucket/key`) instead of the host name (`https://bucket.host/key`). An endpoint that's an IP address always needs this, and MinIO and Garage usually do. | `false` |
 | `acl` | A canned ACL for the upload, such as `public-read`. Leave it out for buckets with ACLs turned off, as new AWS buckets have by default: they reject uploads that set one. | none |
 
 The link only works if the uploaded object can be read publicly, for example through a bucket policy, a public domain such as Cloudflare R2's, or `acl`. Deleting uploads from Tidepool isn't supported yet.
