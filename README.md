@@ -2,7 +2,7 @@
 
 A screenshot utility for Wayland desktops. Capture a region, a window or a whole screen, then save it, upload it to your preferred image hosts, or both, with the image or link copied to your clipboard.
 
-> **Status:** early development. Region, window, monitor and whole-desktop capture work on GNOME through the desktop portal: each capture is saved to `~/Pictures/Tidepool` and copied to the clipboard, or uploaded and its link copied, through a custom HTTP uploader or to S3-compatible storage. A notification shows how each capture went. Settings, history and hotkeys aren't built yet.
+> **Status:** early development. Region, window, monitor and whole-desktop capture work on GNOME through the desktop portal: each capture is saved to `~/Pictures/Tidepool` and copied to the clipboard, or uploaded and its link copied, through a custom HTTP uploader or to S3-compatible storage. A notification shows how each capture went, and a Preferences window sets the save folder, notifications, region confirmation and the uploader list. History and hotkeys aren't built yet.
 
 ## Planned features
 
@@ -61,7 +61,7 @@ tidepool capture desktop   # every monitor, as one image
 
 This shows a frozen frame of every monitor. Drag to select an area: it's captured as soon as you release the mouse button. Press Esc to cancel.
 
-To adjust the selection before capturing it, add `--confirm`. The selection then stays up after you release the button. Drag inside it to move it, use the arrow keys to move it or Shift+arrow keys to resize it, and hold Ctrl for steps of 10. Press Enter or double-click the selection to capture it.
+To adjust the selection before capturing it, add `--confirm`, or turn on Confirm Region Selection in Preferences to make that the default. `--no-confirm` overrides Preferences. The selection then stays up after you release the button. Drag inside it to move it, use the arrow keys to move it or Shift+arrow keys to resize it, and hold Ctrl for steps of 10. Press Enter or double-click the selection to capture it.
 
 ### Window
 
@@ -69,7 +69,7 @@ On GNOME, this opens the desktop's screen-sharing dialog: pick a window and shar
 
 ### Uploading
 
-Add `--upload` to any capture, as in `tidepool capture region --upload`, to upload it as well and copy its link instead of the image. Uploaders are set up in `~/.config/tidepool/config.toml`; see [Setting up uploaders](docs/uploaders.md). A ShareX custom uploader can be imported with `tidepool uploader import FILE.sxcu`. They're tried in order until one succeeds. If all of them fail, the image is copied instead, and the notification offers to retry. Secrets such as API keys go in the system keyring, not the config file:
+Add `--upload` to any capture, as in `tidepool capture region --upload`, to upload it as well and copy its link instead of the image. Uploaders are listed in Preferences, where they can be turned on and off, reordered and removed, and where their secrets are stored. They're set up in `~/.config/tidepool/config.toml`; see [Setting up uploaders](docs/uploaders.md). A ShareX custom uploader can be imported from Preferences or with `tidepool uploader import FILE.sxcu`. They're tried in order until one succeeds. If all of them fail, the image is copied instead, and the notification offers to retry. Secrets such as API keys go in the system keyring, not the config file:
 
 ```sh
 tidepool secret set my-host     # prompts for the secret without showing it
@@ -86,11 +86,24 @@ A notification shows each finished capture. Click it to open the image, or the l
 
 If the image couldn't be copied, a Copy Image button copies it.
 
-The buttons still work after Tidepool has exited: clicking one starts it again. Add `--no-notify` to a capture to skip its notification. On GNOME, notifications only appear once Tidepool is installed with its launcher; see [Installing](#installing).
+The buttons still work after Tidepool has exited: clicking one starts it again. Notifications can be turned off in Preferences. Add `--no-notify` to a capture to skip its notification, or `--notify` to show one whatever Preferences say. On GNOME, notifications only appear once Tidepool is installed with its launcher; see [Installing](#installing).
 
 ### Every mode
 
-The capture is copied to the clipboard and saved to `~/Pictures/Tidepool`, and the saved path is printed. On GNOME, apps can only copy while one of their windows has focus, so window, monitor and desktop captures briefly open a one-pixel window to copy through. Wayland apps serve what they copy themselves, so Tidepool keeps running in the background until something else is copied.
+The capture is copied to the clipboard and saved to `~/Pictures/Tidepool`, or the folder chosen in Preferences, and the saved path is printed. On GNOME, apps can only copy while one of their windows has focus, so window, monitor and desktop captures briefly open a one-pixel window to copy through. Wayland apps serve what they copy themselves, so Tidepool keeps running in the background until something else is copied.
+
+### Preferences
+
+Run `tidepool` with no command to open its window, then choose Preferences from the main menu or press Ctrl+,. Every setting is kept in `~/.config/tidepool/config.toml`, so the file can still be edited by hand: Preferences keeps its comments and layout, and picks up changes made to it while open ([ADR-0011](docs/adr/0011-settings-window-edits-config-file.md)). Captures read the settings each time, so changes apply to the next capture. The general settings look like this in the file, and each one can be left out:
+
+```toml
+[general]
+save_folder = "~/Pictures/Screenshots"   # an absolute path, or one starting with ~/; default ~/Pictures/Tidepool
+notifications = true                     # default true
+confirm_region = false                   # default false
+```
+
+### Running in the background
 
 Running `tidepool` again while it's already running forwards the command to the running instance. To bind a capture to a key on GNOME, add a custom shortcut in Settings › Keyboard › View and Customize Shortcuts that runs, for example, `tidepool capture region`.
 

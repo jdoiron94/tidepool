@@ -43,13 +43,15 @@ pub enum Mode {
     Window,
 }
 
-/// What to do with a capture besides saving it.
-#[derive(Debug, Clone, Copy, Default)]
+/// What to do with a capture.
+#[derive(Debug, Clone)]
 pub struct Options {
     /// Upload it, and copy the link instead of the image.
     pub upload: bool,
     /// Show a desktop notification when it's done.
     pub notify: bool,
+    /// Where to save it.
+    pub save_folder: PathBuf,
 }
 
 /// How a capture ended. Wherever a capture was taken, it was saved at `path`, and `not_copied`
@@ -146,7 +148,7 @@ pub async fn capture(
         .await??;
     let png = Arc::new(png);
     let not_copied = copied.and_then(|copied| provide(copied, &png, app));
-    let path = save(png.clone()).await?;
+    let path = save(png.clone(), options.save_folder).await?;
     tracing::info!(path = %path.display(), "saved the capture");
     if !options.upload {
         return Ok(Outcome::Saved { path, not_copied });
@@ -353,19 +355,12 @@ fn monitor_index(monitors: &[gdk::Monitor], monitor: Option<&gdk::Monitor>) -> u
     index.unwrap_or(0)
 }
 
-async fn save(png: Arc<Vec<u8>>) -> anyhow::Result<PathBuf> {
-    let dir = save_dir();
+async fn save(png: Arc<Vec<u8>>, dir: PathBuf) -> anyhow::Result<PathBuf> {
     let stem = glib::DateTime::now_local()?.format("Tidepool_%Y-%m-%d_%H-%M-%S")?;
     let path = runtime()
         .spawn_blocking(move || tidepool_core::output::save(&png, &dir, &stem, "png"))
         .await??;
     Ok(path)
-}
-
-fn save_dir() -> PathBuf {
-    glib::user_special_dir(glib::UserDirectory::Pictures)
-        .unwrap_or_else(|| glib::home_dir().join("Pictures"))
-        .join("Tidepool")
 }
 
 /// Runs a capture for a command line, reporting the result to it.
@@ -390,8 +385,9 @@ pub fn run_for_command_line(
                 )));
             }
         };
+        let notify = options.notify;
         let result = capture(&app, mode, options).await;
-        if options.notify {
+        if notify {
             notify::outcome(&app, &result);
         }
         let status: u8 = match result {

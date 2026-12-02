@@ -14,14 +14,18 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand, PartialEq)]
 pub enum Command {
-    /// Take a screenshot.
+    /// Take a screenshot. It's copied to the clipboard and saved to ~/Pictures/Tidepool, or to
+    /// the folder chosen in Preferences.
     Capture {
         /// Also upload the capture, and copy its link instead of the image. Uploaders are set up
-        /// in ~/.config/tidepool/config.toml.
+        /// in Preferences or ~/.config/tidepool/config.toml.
         #[arg(long, global = true)]
         upload: bool,
-        /// Don't show a desktop notification when the capture is done.
-        #[arg(long, global = true)]
+        /// Show a desktop notification when the capture is done, whatever Preferences say.
+        #[arg(long, global = true, overrides_with = "no_notify")]
+        notify: bool,
+        /// Don't show a desktop notification when the capture is done, whatever Preferences say.
+        #[arg(long, global = true, overrides_with = "notify")]
         no_notify: bool,
         #[command(subcommand)]
         mode: CaptureMode,
@@ -64,26 +68,37 @@ pub enum SecretAction {
 
 #[derive(Debug, Subcommand, PartialEq)]
 pub enum CaptureMode {
-    /// Select an area of the screen, copy it to the clipboard and save it to
-    /// ~/Pictures/Tidepool.
+    /// Select an area of the screen.
     ///
-    /// The area is captured as soon as the mouse button is released, unless --confirm is given.
+    /// The area is captured as soon as the mouse button is released, unless Preferences or
+    /// --confirm say to wait for Enter.
     Region {
         /// Keep the selection after the mouse button is released, so it can be moved and resized,
         /// and capture it when Enter is pressed or it's double-clicked.
-        #[arg(long)]
+        #[arg(long, overrides_with = "no_confirm")]
         confirm: bool,
+        /// Capture the area as soon as the mouse button is released, whatever Preferences say.
+        #[arg(long, overrides_with = "confirm")]
+        no_confirm: bool,
     },
-    /// Capture every monitor as one image, copy it to the clipboard and save it to
-    /// ~/Pictures/Tidepool.
+    /// Capture every monitor as one image.
     Desktop,
-    /// Capture the monitor under the pointer, copy it to the clipboard and save it to
-    /// ~/Pictures/Tidepool.
+    /// Capture the monitor under the pointer.
     Monitor,
-    /// Pick a window, copy it to the clipboard and save it to ~/Pictures/Tidepool.
+    /// Pick a window to capture.
     ///
     /// On GNOME the window is picked in the desktop's screen-sharing dialog.
     Window,
+}
+
+/// What a pair of flags such as --notify and --no-notify chose, if either was given. The last one
+/// given wins.
+pub fn choice(yes: bool, no: bool) -> Option<bool> {
+    match (yes, no) {
+        (true, _) => Some(true),
+        (_, true) => Some(false),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -102,60 +117,53 @@ mod tests {
         assert_eq!(Cli::try_parse_from(["tidepool"]).unwrap().command, None);
     }
 
-    #[test]
-    fn region_capture_defaults_to_capturing_on_release() {
-        let cli = Cli::try_parse_from(["/usr/bin/tidepool", "capture", "region"]).unwrap();
-        assert_eq!(
-            cli.command,
+    /// The parts of a capture command: whether to upload, the notification choice and the mode.
+    fn capture(args: &[&str]) -> (bool, Option<bool>, CaptureMode) {
+        let cli = Cli::try_parse_from([&["tidepool", "capture"], args].concat()).unwrap();
+        match cli.command {
             Some(Command::Capture {
-                upload: false,
-                no_notify: false,
-                mode: CaptureMode::Region { confirm: false }
-            })
-        );
+                upload,
+                notify,
+                no_notify,
+                mode,
+            }) => (upload, choice(notify, no_notify), mode),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn region(confirm: Option<bool>) -> CaptureMode {
+        CaptureMode::Region {
+            confirm: confirm == Some(true),
+            no_confirm: confirm == Some(false),
+        }
     }
 
     #[test]
-    fn region_capture_can_wait_for_confirmation() {
-        let cli = Cli::try_parse_from(["tidepool", "capture", "region", "--confirm"]).unwrap();
+    fn region_capture_follows_preferences_unless_told() {
+        assert_eq!(capture(&["region"]), (false, None, region(None)));
+        assert_eq!(capture(&["region", "--confirm"]).2, region(Some(true)));
+        assert_eq!(capture(&["region", "--no-confirm"]).2, region(Some(false)));
         assert_eq!(
-            cli.command,
-            Some(Command::Capture {
-                upload: false,
-                no_notify: false,
-                mode: CaptureMode::Region { confirm: true }
-            })
+            capture(&["region", "--confirm", "--no-confirm"]).2,
+            region(Some(false))
         );
     }
 
     #[test]
     fn upload_goes_before_or_after_the_mode() {
-        for args in [
-            ["tidepool", "capture", "--upload", "window"],
-            ["tidepool", "capture", "window", "--upload"],
-        ] {
-            let cli = Cli::try_parse_from(args).unwrap();
-            assert_eq!(
-                cli.command,
-                Some(Command::Capture {
-                    upload: true,
-                    no_notify: false,
-                    mode: CaptureMode::Window
-                })
-            );
-        }
+        let expected = (true, None, CaptureMode::Window);
+        assert_eq!(capture(&["--upload", "window"]), expected);
+        assert_eq!(capture(&["window", "--upload"]), expected);
     }
 
     #[test]
-    fn notifications_can_be_turned_off() {
-        let cli = Cli::try_parse_from(["tidepool", "capture", "desktop", "--no-notify"]).unwrap();
+    fn notifications_follow_preferences_unless_told() {
+        assert_eq!(capture(&["desktop"]).1, None);
+        assert_eq!(capture(&["desktop", "--no-notify"]).1, Some(false));
+        assert_eq!(capture(&["--notify", "desktop"]).1, Some(true));
         assert_eq!(
-            cli.command,
-            Some(Command::Capture {
-                upload: false,
-                no_notify: true,
-                mode: CaptureMode::Desktop
-            })
+            capture(&["desktop", "--no-notify", "--notify"]).1,
+            Some(true)
         );
     }
 
@@ -211,15 +219,7 @@ mod tests {
             ("monitor", CaptureMode::Monitor),
             ("window", CaptureMode::Window),
         ] {
-            let cli = Cli::try_parse_from(["tidepool", "capture", name]).unwrap();
-            assert_eq!(
-                cli.command,
-                Some(Command::Capture {
-                    upload: false,
-                    no_notify: false,
-                    mode
-                })
-            );
+            assert_eq!(capture(&[name]), (false, None, mode));
         }
     }
 

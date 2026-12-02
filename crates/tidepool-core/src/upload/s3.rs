@@ -118,6 +118,10 @@ impl S3Uploader {
         })
     }
 
+    pub fn bucket_name(&self) -> &str {
+        self.bucket.name()
+    }
+
     /// The secrets the request refers to.
     pub fn secret_names(&self) -> impl Iterator<Item = &str> {
         [&self.access_key_id, &self.secret_access_key, &self.key]

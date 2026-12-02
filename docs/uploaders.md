@@ -1,8 +1,8 @@
 # Setting up uploaders
 
-Uploaders are set up in `~/.config/tidepool/config.toml` (or `$XDG_CONFIG_HOME/tidepool/config.toml`). Until there's a settings window, this file is the only way to set them up. `tidepool capture <mode> --upload` tries each enabled uploader in the order they're listed, and the first that succeeds wins ([ADR-0006](adr/0006-upload-fallback-chain.md)). Its link is copied to the clipboard and printed. If every uploader fails, the image is copied instead, each failure is reported, and the notification's Retry button uploads the saved capture again. The capture is always saved to `~/Pictures/Tidepool` as well, so nothing is lost.
+Uploaders are set up in `~/.config/tidepool/config.toml` (or `$XDG_CONFIG_HOME/tidepool/config.toml`). The Uploaders page in Preferences lists them: it turns them on and off, changes their order, removes them, imports ShareX uploaders and stores their secrets. Adding or changing an uploader's settings is done in this file for now. `tidepool capture <mode> --upload` tries each enabled uploader in the order they're listed, and the first that succeeds wins ([ADR-0006](adr/0006-upload-fallback-chain.md)). Its link is copied to the clipboard and printed. If every uploader fails, the image is copied instead, each failure is reported, and the notification's Retry button uploads the saved capture again. The capture is always saved to `~/Pictures/Tidepool`, or the folder chosen in Preferences, as well, so nothing is lost.
 
-The file never holds secrets such as API keys. Store them in the system keyring with `tidepool secret set NAME` and refer to them as `{secret:NAME}`.
+The file never holds secrets such as API keys. Store them in the system keyring with `tidepool secret set NAME`, or on the uploader's page in Preferences, and refer to them as `{secret:NAME}`. Removing an uploader in Preferences also removes the secrets no other uploader refers to.
 
 ## Example
 
@@ -162,7 +162,7 @@ Tidepool supports the subset of ShareX's custom uploader syntax above. These are
 tidepool uploader import my-host.sxcu
 ```
 
-This adds a ShareX custom uploader (`.sxcu` file) to the config as an `http` uploader. It goes after the uploaders already there, so it's tried last; move its `[[uploaders]]` table up to try it sooner. Add `--name NAME` to call it something other than the name in the file, for example when an uploader with that name already exists.
+This adds a ShareX custom uploader (`.sxcu` file) to the config as an `http` uploader. It goes after the uploaders already there, so it's tried last; move it up in Preferences, or move its `[[uploaders]]` table up, to try it sooner. Add `--name NAME` to call it something other than the name in the file, for example when an uploader with that name already exists. The Import button in Preferences does the same, and adds a number to the name if it's taken.
 
 `.sxcu` files usually hold their API key in plain text. Rather than copy it into the config file, the import stores each value that looks like a credential in the keyring and writes `{secret:NAME}` in its place, naming it after the uploader and the setting, such as `my-host-authorization`. A value counts as a credential when the name of its header, parameter or form field contains `auth`, `key`, `token`, `secret`, `pass`, `session`, `cookie`, `hash`, `sig` or `credential`. Check what was imported, and move any other secret into the keyring yourself with `tidepool secret set`.
 

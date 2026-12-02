@@ -16,3 +16,4 @@ A record's status is Proposed, Accepted or Superseded. Accepted records are not 
 | [0008](0008-license-gpl-3-or-later.md) | License under GPL-3.0-or-later | Accepted |
 | [0009](0009-clipboard-writes-need-focus.md) | Copy to the clipboard only while a Tidepool window has focus | Accepted |
 | [0010](0010-own-wayland-clipboard-source.md) | Set the clipboard through Tidepool's own Wayland data source | Accepted |
+| [0011](0011-settings-window-edits-config-file.md) | The settings window edits the config file in place | Accepted |

@@ -147,6 +147,11 @@ impl Template {
         })
     }
 
+    /// The template as written.
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
     /// The names of the secrets the template refers to.
     pub fn secret_names(&self) -> impl Iterator<Item = &str> {
         self.parts.iter().filter_map(|part| match part {

@@ -2,7 +2,7 @@
 
 use std::{env, fs, path::PathBuf, process::Command};
 
-const BLUEPRINTS: &[&str] = &["window.blp"];
+const BLUEPRINTS: &[&str] = &["preferences.blp", "window.blp"];
 
 fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("cargo sets OUT_DIR"));

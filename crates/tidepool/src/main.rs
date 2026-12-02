@@ -1,8 +1,10 @@
 mod capture;
 mod cli;
 mod clipboard;
+mod config_file;
 mod flash;
 mod notify;
+mod preferences;
 mod runtime;
 mod secret;
 mod selector;
@@ -16,8 +18,11 @@ use adw::prelude::*;
 use clap::Parser as _;
 use gtk::{gio, glib};
 
+use tidepool_core::config::General;
+
 use crate::{
     cli::{CaptureMode, Cli, Command},
+    preferences::TidepoolPreferences,
     selector::CaptureOn,
     window::TidepoolWindow,
 };
@@ -59,7 +64,13 @@ fn main() -> glib::ExitCode {
     let invocations = Rc::new(Invocations::default());
 
     notify::install_actions(&app);
-    app.connect_activate(present_main_window);
+    app.add_action_entries([gio::ActionEntry::builder("preferences")
+        .activate(|app: &adw::Application, _, _| show_preferences(app))
+        .build()]);
+    app.set_accels_for_action("app.preferences", &["<Control>comma"]);
+    app.connect_activate(|app| {
+        present_main_window(app);
+    });
     app.connect_command_line(glib::clone!(
         #[strong]
         invocations,
@@ -88,19 +99,38 @@ pub fn glib_text(text: &str) -> String {
     text.replace('\0', "\u{FFFD}")
 }
 
-fn present_main_window(app: &adw::Application) {
+fn present_main_window(app: &adw::Application) -> TidepoolWindow {
     let window = app
         .windows()
         .into_iter()
         .find_map(|window| window.downcast::<TidepoolWindow>().ok())
         .unwrap_or_else(|| TidepoolWindow::new(app));
     window.present();
+    window
 }
 
-fn capture_mode(mode: CaptureMode) -> capture::Mode {
+/// Opens Preferences over the main window, unless they're open already.
+fn show_preferences(app: &adw::Application) {
+    let window = present_main_window(app);
+    let open = window
+        .visible_dialog()
+        .is_some_and(|dialog| dialog.is::<TidepoolPreferences>());
+    if !open {
+        TidepoolPreferences::new().present(Some(&window));
+    }
+}
+
+/// The mode to capture in. Region capture waits for Enter if --confirm says to or, without
+/// --confirm or --no-confirm, if Preferences do.
+fn capture_mode(mode: CaptureMode, general: &General) -> capture::Mode {
     match mode {
-        CaptureMode::Region { confirm: false } => capture::Mode::Region(CaptureOn::Release),
-        CaptureMode::Region { confirm: true } => capture::Mode::Region(CaptureOn::Enter),
+        CaptureMode::Region {
+            confirm,
+            no_confirm,
+        } => match cli::choice(confirm, no_confirm).unwrap_or(general.confirm_region) {
+            true => capture::Mode::Region(CaptureOn::Enter),
+            false => capture::Mode::Region(CaptureOn::Release),
+        },
         CaptureMode::Desktop => capture::Mode::Desktop,
         CaptureMode::Monitor => capture::Mode::Monitor,
         CaptureMode::Window => capture::Mode::Window,
@@ -137,6 +167,7 @@ fn handle_command_line(
         }
         Some(Command::Capture {
             upload,
+            notify,
             no_notify,
             mode,
         }) => {
@@ -146,14 +177,22 @@ fn handle_command_line(
             }
             let is_remote = cmdline.is_remote();
             let invocations = invocations.clone();
+            // Read for each capture, so changes made in Preferences apply straight away.
+            let (general, invalid) = config_file::general();
+            if let Some(invalid) = invalid {
+                cmdline.printerr_literal(&glib_text(&format!(
+                    "tidepool: {invalid}; using the default settings\n"
+                )));
+            }
             let options = capture::Options {
                 upload,
-                notify: !no_notify,
+                notify: cli::choice(notify, no_notify).unwrap_or(general.notifications),
+                save_folder: config_file::save_folder(&general),
             };
             capture::run_for_command_line(
                 app,
                 cmdline,
-                capture_mode(mode),
+                capture_mode(mode, &general),
                 options,
                 move |status| {
                     invocations.capturing.set(false);

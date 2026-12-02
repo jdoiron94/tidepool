@@ -10,7 +10,15 @@ template $TidepoolWindow: Adw.ApplicationWindow {
 
   content: Adw.ToolbarView {
     [top]
-    Adw.HeaderBar {}
+    Adw.HeaderBar {
+      [end]
+      Gtk.MenuButton {
+        primary: true;
+        icon-name: "open-menu-symbolic";
+        tooltip-text: _("Main Menu");
+        menu-model: main_menu;
+      }
+    }
 
     content: Adw.StatusPage {
       icon-name: "camera-photo-symbolic";
@@ -18,4 +26,13 @@ template $TidepoolWindow: Adw.ApplicationWindow {
       description: _("Screenshots for Wayland");
     };
   };
+}
+
+menu main_menu {
+  section {
+    item {
+      label: _("_Preferences");
+      action: "app.preferences";
+    }
+  }
 }

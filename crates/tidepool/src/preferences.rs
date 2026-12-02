@@ -1,0 +1,926 @@
+//! The Preferences dialog (ADR-0011).
+//!
+//! Each change is written to the config file straight away, through `ConfigEditor`, which keeps
+//! the file's comments and layout. The file is read again for every change and watched while the
+//! dialog is open, so changes made to it by hand are neither lost nor hidden. A file that can't be
+//! read isn't changed at all: the dialog says what's wrong and offers to open it.
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
+
+use adw::{prelude::*, subclass::prelude::*};
+use gtk::{gio, glib};
+use tidepool_core::{
+    config::{
+        Config, ConfigError, UploaderConfig,
+        edit::{ConfigEditor, Direction},
+    },
+    secrets,
+};
+
+use crate::{
+    config_file::{self, Naming},
+    glib_text,
+    runtime::runtime,
+};
+
+mod imp {
+    use super::*;
+
+    #[derive(Debug, Default, gtk::CompositeTemplate)]
+    #[template(resource = "/io/github/jdoiron94/Tidepool/preferences.ui")]
+    pub struct TidepoolPreferences {
+        #[template_child]
+        pub general_banner: TemplateChild<adw::Banner>,
+        #[template_child]
+        pub uploaders_banner: TemplateChild<adw::Banner>,
+        #[template_child]
+        pub general_group: TemplateChild<adw::PreferencesGroup>,
+        #[template_child]
+        pub capture_group: TemplateChild<adw::PreferencesGroup>,
+        #[template_child]
+        pub save_folder_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
+        pub reset_folder_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub confirm_region_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub notifications_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub uploaders_group: TemplateChild<adw::PreferencesGroup>,
+        #[template_child]
+        pub no_uploaders_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
+        pub config_file_row: TemplateChild<adw::ActionRow>,
+
+        /// The config as last read or written, or `None` if the file can't be read.
+        pub config: RefCell<Option<Config>>,
+        /// The file's text as last read or written, `Some(None)` if there was no file, or `None`
+        /// if it couldn't be read. Tells changes made elsewhere from the dialog's own.
+        pub text: RefCell<Option<Option<String>>>,
+        pub uploader_rows: RefCell<Vec<UploaderRow>>,
+        /// The names of the secrets stored in the keyring, once it's been read.
+        pub stored: RefCell<Option<HashSet<String>>>,
+        pub monitor: RefCell<Option<gio::FileMonitor>>,
+        /// Set while the widgets are filled in from the config, so that isn't taken for a change.
+        pub loading: Cell<bool>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for TidepoolPreferences {
+        const NAME: &'static str = "TidepoolPreferences";
+        type Type = super::TidepoolPreferences;
+        type ParentType = adw::PreferencesDialog;
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.bind_template();
+            klass.install_action_async(
+                "preferences.open-config",
+                None,
+                |dialog, _, _| async move {
+                    dialog.open_config().await;
+                },
+            );
+            klass.install_action_async(
+                "preferences.choose-save-folder",
+                None,
+                |dialog, _, _| async move { dialog.choose_save_folder().await },
+            );
+            klass.install_action("preferences.reset-save-folder", None, |dialog, _, _| {
+                dialog.edit(|editor| editor.set_save_folder(None));
+            });
+            klass.install_action_async("preferences.import", None, |dialog, _, _| async move {
+                dialog.import().await;
+            });
+        }
+
+        fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
+            obj.init_template();
+        }
+    }
+
+    impl ObjectImpl for TidepoolPreferences {
+        fn constructed(&self) {
+            self.parent_constructed();
+            self.obj().setup();
+        }
+    }
+
+    impl WidgetImpl for TidepoolPreferences {}
+    impl AdwDialogImpl for TidepoolPreferences {}
+    impl PreferencesDialogImpl for TidepoolPreferences {}
+}
+
+glib::wrapper! {
+    pub struct TidepoolPreferences(ObjectSubclass<imp::TidepoolPreferences>)
+        @extends adw::PreferencesDialog, adw::Dialog, gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::ShortcutManager;
+}
+
+/// An uploader's row in the list, with what it was built from.
+#[derive(Debug)]
+pub struct UploaderRow {
+    name: String,
+    summary: String,
+    secret_names: Vec<String>,
+    row: adw::ActionRow,
+    switch: gtk::Switch,
+    menu: gtk::MenuButton,
+}
+
+impl Default for TidepoolPreferences {
+    fn default() -> Self {
+        glib::Object::new()
+    }
+}
+
+impl TidepoolPreferences {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn setup(&self) {
+        let imp = self.imp();
+        imp.config_file_row.set_subtitle(&glib_text(&display_path(
+            &config_file::path(),
+            &glib::home_dir(),
+        )));
+        imp.confirm_region_row.connect_active_notify(glib::clone!(
+            #[weak(rename_to = dialog)]
+            self,
+            move |row| {
+                if !dialog.imp().loading.get() {
+                    let on = row.is_active();
+                    dialog.edit(|editor| editor.set_confirm_region(on));
+                }
+            }
+        ));
+        imp.notifications_row.connect_active_notify(glib::clone!(
+            #[weak(rename_to = dialog)]
+            self,
+            move |row| {
+                if !dialog.imp().loading.get() {
+                    let on = row.is_active();
+                    dialog.edit(|editor| editor.set_notifications(on));
+                }
+            }
+        ));
+        self.watch();
+        self.reload();
+    }
+
+    /// Reloads when the file changes. The file that's watched is the one a symlink points to,
+    /// since that's the one written.
+    fn watch(&self) {
+        let path = config_file::path();
+        let watched = std::fs::canonicalize(&path).unwrap_or(path);
+        let monitor = gio::File::for_path(&watched)
+            .monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE);
+        match monitor {
+            Ok(monitor) => {
+                monitor.connect_changed(glib::clone!(
+                    #[weak(rename_to = dialog)]
+                    self,
+                    move |_, _, _, _| dialog.reload_if_changed()
+                ));
+                self.imp().monitor.replace(Some(monitor));
+            }
+            Err(err) => tracing::warn!(%err, "could not watch the config file"),
+        }
+    }
+
+    fn reload_if_changed(&self) {
+        let now = config_file::read().ok();
+        if *self.imp().text.borrow() != now {
+            self.reload();
+        }
+    }
+
+    /// Shows the config file as it is now.
+    fn reload(&self) {
+        let imp = self.imp();
+        let read = config_file::read();
+        let parsed = match &read {
+            Ok(text) => text
+                .as_deref()
+                .map(Config::parse)
+                .transpose()
+                .map(Option::unwrap_or_default)
+                .map_err(|err| first_line(&err.to_string())),
+            Err(err) => Err(format!("{err:#}")),
+        };
+        imp.text.replace(read.ok());
+        match parsed {
+            Ok(config) => {
+                self.show_problem(None);
+                self.show(&config);
+                self.read_keyring(&config);
+            }
+            Err(problem) => {
+                self.show_problem(Some(&problem));
+                imp.config.replace(None);
+            }
+        }
+    }
+
+    /// Says why the file can't be changed, and stops it from being, or clears that with `None`.
+    fn show_problem(&self, problem: Option<&str>) {
+        let imp = self.imp();
+        let title = problem.map(|problem| {
+            glib_text(&format!(
+                "These settings can't be changed until the config file is fixed: {problem}"
+            ))
+        });
+        for banner in [&*imp.general_banner, &*imp.uploaders_banner] {
+            banner.set_title(title.as_deref().unwrap_or_default());
+            banner.set_revealed(problem.is_some());
+        }
+        for group in [
+            &*imp.general_group,
+            &*imp.capture_group,
+            &*imp.uploaders_group,
+        ] {
+            group.set_sensitive(problem.is_none());
+        }
+    }
+
+    /// Fills in the widgets from `config`. The uploader rows are only rebuilt if they show
+    /// something else, so a switch that was just turned keeps the keyboard focus.
+    fn show(&self, config: &Config) {
+        let imp = self.imp();
+        let general = &config.general;
+        imp.loading.set(true);
+        imp.save_folder_row.set_subtitle(&glib_text(&display_path(
+            &config_file::save_folder(general),
+            &glib::home_dir(),
+        )));
+        imp.reset_folder_button
+            .set_visible(general.save_folder.is_some());
+        imp.confirm_region_row.set_active(general.confirm_region);
+        imp.notifications_row.set_active(general.notifications);
+        imp.loading.set(false);
+        if !self.shows_uploaders(config) {
+            self.show_uploaders(config);
+        }
+        imp.config.replace(Some(config.clone()));
+    }
+
+    fn shows_uploaders(&self, config: &Config) -> bool {
+        let rows = self.imp().uploader_rows.borrow();
+        rows.len() == config.uploaders.len()
+            && rows.iter().zip(&config.uploaders).all(|(row, uploader)| {
+                row.name == uploader.name
+                    && row.switch.is_active() == uploader.enabled
+                    && row.summary == uploader.uploader.summary()
+                    && row.secret_names == secret_names(uploader)
+            })
+    }
+
+    fn show_uploaders(&self, config: &Config) {
+        let imp = self.imp();
+        for row in imp.uploader_rows.take() {
+            imp.uploaders_group.remove(&row.row);
+        }
+        let count = config.uploaders.len();
+        imp.no_uploaders_row.set_visible(count == 0);
+        let rows: Vec<UploaderRow> = config
+            .uploaders
+            .iter()
+            .enumerate()
+            .map(|(index, uploader)| self.uploader_row(uploader, index, count))
+            .collect();
+        for row in &rows {
+            imp.uploaders_group.add(&row.row);
+        }
+        imp.uploader_rows.replace(rows);
+        self.show_secret_status();
+    }
+
+    fn uploader_row(&self, uploader: &UploaderConfig, index: usize, count: usize) -> UploaderRow {
+        let name = uploader.name.clone();
+        let summary = uploader.uploader.summary();
+        let secret_names = secret_names(uploader);
+        let row = adw::ActionRow::builder()
+            .title(glib_text(&name))
+            .subtitle(glib_text(&summary))
+            .use_markup(false)
+            .build();
+
+        let switch = gtk::Switch::builder()
+            .active(uploader.enabled)
+            .valign(gtk::Align::Center)
+            .tooltip_text("Use This Uploader")
+            .build();
+        switch.update_property(&[gtk::accessible::Property::Label(&glib_text(&format!(
+            "Use {name}"
+        )))]);
+        switch.connect_active_notify(glib::clone!(
+            #[weak(rename_to = dialog)]
+            self,
+            #[strong]
+            name,
+            move |switch| {
+                let on = switch.is_active();
+                dialog.edit(|editor| editor.set_enabled(&name, on));
+            }
+        ));
+        row.add_suffix(&switch);
+
+        // Acted on once the menu has closed, since the row it belongs to may be replaced.
+        let actions = gio::SimpleActionGroup::new();
+        let later = |run: fn(&Self, String)| {
+            glib::clone!(
+                #[weak(rename_to = dialog)]
+                self,
+                #[strong]
+                name,
+                move || {
+                    let (dialog, name) = (dialog.clone(), name.clone());
+                    glib::idle_add_local_once(move || run(&dialog, name));
+                }
+            )
+        };
+        add_action(
+            &actions,
+            "move-up",
+            index > 0,
+            later(|dialog, name| dialog.move_uploader(&name, Direction::Up)),
+        );
+        add_action(
+            &actions,
+            "move-down",
+            index + 1 < count,
+            later(|dialog, name| dialog.move_uploader(&name, Direction::Down)),
+        );
+        add_action(
+            &actions,
+            "remove",
+            true,
+            later(|dialog, name| {
+                let dialog = dialog.clone();
+                glib::spawn_future_local(async move { dialog.remove_uploader(&name).await });
+            }),
+        );
+        row.insert_action_group("uploader", Some(&actions));
+        let menu = gio::Menu::new();
+        menu.append(Some("Move _Up"), Some("uploader.move-up"));
+        menu.append(Some("Move _Down"), Some("uploader.move-down"));
+        let removal = gio::Menu::new();
+        removal.append(Some("_Remove…"), Some("uploader.remove"));
+        menu.append_section(None, &removal);
+        let menu_button = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .menu_model(&menu)
+            .valign(gtk::Align::Center)
+            .tooltip_text("More Options")
+            .css_classes(["flat"])
+            .build();
+        row.add_suffix(&menu_button);
+
+        if !secret_names.is_empty() {
+            add_action(
+                &actions,
+                "secrets",
+                true,
+                glib::clone!(
+                    #[weak(rename_to = dialog)]
+                    self,
+                    #[strong]
+                    name,
+                    #[strong]
+                    secret_names,
+                    move || dialog.show_secrets(&name, &secret_names)
+                ),
+            );
+            row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+            row.set_activatable(true);
+            row.set_action_name(Some("uploader.secrets"));
+        }
+
+        UploaderRow {
+            name,
+            summary,
+            secret_names,
+            row,
+            switch,
+            menu: menu_button,
+        }
+    }
+
+    /// Reads which of the secrets the uploaders refer to are stored, to point out missing ones.
+    fn read_keyring(&self, config: &Config) {
+        let mut names: Vec<String> = config.uploaders.iter().flat_map(secret_names).collect();
+        names.sort_unstable();
+        names.dedup();
+        if names.is_empty() {
+            self.imp().stored.replace(Some(HashSet::new()));
+            return;
+        }
+        glib::spawn_future_local(glib::clone!(
+            #[weak(rename_to = dialog)]
+            self,
+            async move {
+                let lookup = runtime().spawn(async move {
+                    let found = secrets::lookup(names.iter().map(String::as_str)).await?;
+                    let stored: HashSet<String> = names
+                        .into_iter()
+                        .filter(|name| found.get(name).is_some())
+                        .collect();
+                    Ok::<_, secrets::SecretError>(stored)
+                });
+                match lookup.await {
+                    Ok(Ok(stored)) => {
+                        dialog.imp().stored.replace(Some(stored));
+                        dialog.show_secret_status();
+                    }
+                    Ok(Err(err)) => tracing::warn!(%err, "could not read the keyring"),
+                    Err(err) => tracing::warn!(%err, "reading the keyring failed"),
+                }
+            }
+        ));
+    }
+
+    fn show_secret_status(&self) {
+        let imp = self.imp();
+        let stored = imp.stored.borrow();
+        for row in imp.uploader_rows.borrow().iter() {
+            let missing = stored.as_ref().map_or(0, |stored| {
+                row.secret_names
+                    .iter()
+                    .filter(|name| !stored.contains(*name))
+                    .count()
+            });
+            let subtitle = match missing {
+                0 => row.summary.clone(),
+                1 => format!("{} · A secret isn't stored", row.summary),
+                n => format!("{} · {n} secrets aren't stored", row.summary),
+            };
+            row.row.set_subtitle(&glib_text(&subtitle));
+        }
+    }
+
+    /// Makes a change to the config file as it is now and shows the result. A change that can't
+    /// be made is reported, and the file is shown as it is.
+    fn edit(
+        &self,
+        change: impl FnOnce(&mut ConfigEditor) -> Result<(), ConfigError>,
+    ) -> Option<Config> {
+        let changed = (|| -> anyhow::Result<(String, Config)> {
+            let text = config_file::read()?;
+            let mut editor = ConfigEditor::new(text.as_deref())?;
+            change(&mut editor)?;
+            let (text, config) = editor.finish()?;
+            config_file::write(&text)?;
+            Ok((text, config))
+        })();
+        match changed {
+            Ok((text, config)) => {
+                self.imp().text.replace(Some(Some(text)));
+                self.show(&config);
+                Some(config)
+            }
+            Err(err) => {
+                self.report("Couldn't Change the Setting", &format!("{err:#}"));
+                self.reload();
+                None
+            }
+        }
+    }
+
+    fn move_uploader(&self, name: &str, direction: Direction) {
+        if self
+            .edit(|editor| editor.move_uploader(name, direction))
+            .is_some()
+            && let Some(row) = self
+                .imp()
+                .uploader_rows
+                .borrow()
+                .iter()
+                .find(|row| row.name == name)
+        {
+            // The menu it was moved with was replaced along with its row.
+            row.menu.grab_focus();
+        }
+    }
+
+    async fn remove_uploader(&self, name: &str) {
+        let alert = adw::AlertDialog::new(
+            Some(&glib_text(&format!("Remove “{name}”?"))),
+            Some(
+                "Uploads won't go to it any more. Secrets that only it uses are removed from the keyring too.",
+            ),
+        );
+        alert.add_responses(&[("cancel", "_Cancel"), ("remove", "_Remove")]);
+        alert.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+        alert.set_default_response(Some("cancel"));
+        alert.set_close_response("cancel");
+        if alert.choose_future(Some(self)).await != "remove" {
+            return;
+        }
+
+        let used: Vec<String> = self
+            .imp()
+            .uploader_rows
+            .borrow()
+            .iter()
+            .find(|row| row.name == name)
+            .map(|row| row.secret_names.clone())
+            .unwrap_or_default();
+        let Some(config) = self.edit(|editor| editor.remove_uploader(name)) else {
+            return;
+        };
+        let still_used: HashSet<String> = config.uploaders.iter().flat_map(secret_names).collect();
+        let unused: Vec<String> = used
+            .into_iter()
+            .filter(|secret| !still_used.contains(secret))
+            .collect();
+        if !unused.is_empty() {
+            let names = unused.clone();
+            let removed = runtime().spawn(async move {
+                for name in &names {
+                    secrets::remove(name).await?;
+                }
+                Ok::<_, secrets::SecretError>(())
+            });
+            match removed.await {
+                Ok(Ok(())) => {
+                    if let Some(stored) = self.imp().stored.borrow_mut().as_mut() {
+                        for name in &unused {
+                            stored.remove(name);
+                        }
+                    }
+                }
+                Ok(Err(err)) => {
+                    let body = format!("{err}. Remove them with “tidepool secret remove”.");
+                    self.report("Couldn't Remove Its Secrets", &body);
+                    return;
+                }
+                Err(err) => {
+                    self.report("Couldn't Remove Its Secrets", &err.to_string());
+                    return;
+                }
+            }
+        }
+        self.toast(&format!("Removed “{name}”"));
+    }
+
+    /// Shows a page for storing the secrets an uploader refers to.
+    fn show_secrets(&self, uploader: &str, names: &[String]) {
+        let group = adw::PreferencesGroup::builder()
+            .title("Secrets")
+            .description(
+                "Kept in the system keyring, never in the config file. Type a value and press \
+                 Enter to store it, replacing any stored before.",
+            )
+            .build();
+        for secret in names {
+            let row = adw::PasswordEntryRow::builder()
+                .title(glib_text(secret))
+                .use_markup(false)
+                .show_apply_button(true)
+                .build();
+            let status = gtk::Image::new();
+            let stored = self
+                .imp()
+                .stored
+                .borrow()
+                .as_ref()
+                .map(|stored| stored.contains(secret));
+            show_stored(&status, stored);
+            row.add_suffix(&status);
+            row.connect_apply(glib::clone!(
+                #[weak(rename_to = dialog)]
+                self,
+                #[strong]
+                secret,
+                #[weak]
+                status,
+                move |row| {
+                    let value = row.text().to_string();
+                    if value.is_empty() {
+                        return;
+                    }
+                    glib::spawn_future_local(glib::clone!(
+                        #[weak]
+                        row,
+                        #[strong]
+                        secret,
+                        async move {
+                            dialog.store_secret(&row, &status, secret, value).await;
+                        }
+                    ));
+                }
+            ));
+            group.add(&row);
+        }
+        let page = adw::PreferencesPage::new();
+        page.add(&group);
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&adw::HeaderBar::new());
+        view.set_content(Some(&page));
+        let subpage = adw::NavigationPage::builder()
+            .title(glib_text(uploader))
+            .child(&view)
+            .build();
+        self.push_subpage(&subpage);
+    }
+
+    async fn store_secret(
+        &self,
+        row: &adw::PasswordEntryRow,
+        status: &gtk::Image,
+        name: String,
+        value: String,
+    ) {
+        let stored = runtime().spawn({
+            let name = name.clone();
+            async move { secrets::store(&name, &value).await }
+        });
+        let failed = match stored.await {
+            Ok(Ok(())) => None,
+            Ok(Err(err)) => Some(err.to_string()),
+            Err(err) => Some(err.to_string()),
+        };
+        if let Some(err) = failed {
+            self.report("Couldn't Store the Secret", &err);
+            return;
+        }
+        row.set_text("");
+        show_stored(status, Some(true));
+        if let Some(stored) = self.imp().stored.borrow_mut().as_mut() {
+            stored.insert(name.clone());
+        }
+        self.show_secret_status();
+        self.toast(&format!("Stored “{name}” in the keyring"));
+    }
+
+    async fn import(&self) {
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some("ShareX Custom Uploaders"));
+        filter.add_suffix("sxcu");
+        let filters = gio::ListStore::new::<gtk::FileFilter>();
+        filters.append(&filter);
+        let chooser = gtk::FileDialog::builder()
+            .title("Import a ShareX Custom Uploader")
+            .modal(true)
+            .filters(&filters)
+            .default_filter(&filter)
+            .build();
+        let file = match chooser.open_future(self.window().as_ref()).await {
+            Ok(file) => file,
+            Err(err) => {
+                if !dismissed(&err) {
+                    self.report("Couldn't Import the Uploader", err.message());
+                }
+                return;
+            }
+        };
+        let Some(path) = file.path() else {
+            self.report(
+                "Couldn't Import the Uploader",
+                "Only files on this computer can be imported.",
+            );
+            return;
+        };
+
+        // Nothing else may change the file while the import does.
+        let imp = self.imp();
+        for group in [
+            &*imp.general_group,
+            &*imp.capture_group,
+            &*imp.uploaders_group,
+        ] {
+            group.set_sensitive(false);
+        }
+        let imported = runtime()
+            .spawn(config_file::import(path, Naming::Unique))
+            .await;
+        self.reload();
+        let imported = match imported {
+            Ok(Ok(imported)) => imported,
+            Ok(Err(err)) => {
+                self.report("Couldn't Import the Uploader", &format!("{err:#}"));
+                return;
+            }
+            Err(err) => {
+                self.report("Couldn't Import the Uploader", &err.to_string());
+                return;
+            }
+        };
+
+        let mut notes: Vec<String> = imported
+            .secrets
+            .iter()
+            .filter(|secret| secret.replaced)
+            .map(|secret| {
+                format!(
+                    "Moved {} into the keyring as “{}”, replacing the secret stored under that name.",
+                    secret.source, secret.name
+                )
+            })
+            .collect();
+        notes.extend(
+            imported
+                .ignored
+                .iter()
+                .map(|ignored| format!("Left out {ignored}.")),
+        );
+        let heading = format!("Imported “{}”", imported.name);
+        match notes.is_empty() {
+            true => self.toast(&heading),
+            false => self.report(&heading, &notes.join("\n\n")),
+        }
+    }
+
+    async fn choose_save_folder(&self) {
+        let chooser = gtk::FileDialog::builder()
+            .title("Choose a Save Folder")
+            .accept_label("_Select")
+            .modal(true)
+            .build();
+        let current = self
+            .imp()
+            .config
+            .borrow()
+            .as_ref()
+            .map(|config| config_file::save_folder(&config.general));
+        if let Some(folder) = current.filter(|folder| folder.is_dir()) {
+            chooser.set_initial_folder(Some(&gio::File::for_path(folder)));
+        }
+        let folder = match chooser.select_folder_future(self.window().as_ref()).await {
+            Ok(folder) => folder,
+            Err(err) => {
+                if !dismissed(&err) {
+                    self.report("Couldn't Choose the Folder", err.message());
+                }
+                return;
+            }
+        };
+        let setting = folder
+            .path()
+            .and_then(|path| folder_setting(&path, &glib::home_dir()));
+        match setting {
+            Some(setting) => drop(self.edit(|editor| editor.set_save_folder(Some(&setting)))),
+            None => self.report(
+                "Couldn't Use the Folder",
+                "Only folders on this computer whose names are valid UTF-8 can be used.",
+            ),
+        }
+    }
+
+    async fn open_config(&self) {
+        let path = config_file::path();
+        if !path.exists()
+            && let Err(err) = config_file::write("version = 1\n")
+        {
+            self.report("Couldn't Open the Config File", &format!("{err:#}"));
+            return;
+        }
+        let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(&path)));
+        if let Err(err) = launcher.launch_future(self.window().as_ref()).await
+            && !dismissed(&err)
+        {
+            self.report("Couldn't Open the Config File", err.message());
+        }
+    }
+
+    fn window(&self) -> Option<gtk::Window> {
+        self.root().and_downcast()
+    }
+
+    fn toast(&self, title: &str) {
+        self.add_toast(
+            adw::Toast::builder()
+                .title(glib_text(title))
+                .use_markup(false)
+                .build(),
+        );
+    }
+
+    fn report(&self, heading: &str, body: &str) {
+        let alert = adw::AlertDialog::new(Some(&glib_text(heading)), Some(&glib_text(body)));
+        alert.add_response("close", "_Close");
+        alert.present(Some(self));
+    }
+}
+
+fn add_action(
+    group: &gio::SimpleActionGroup,
+    name: &str,
+    enabled: bool,
+    activate: impl Fn() + 'static,
+) {
+    let action = gio::SimpleAction::new(name, None);
+    action.set_enabled(enabled);
+    action.connect_activate(move |_, _| activate());
+    group.add_action(&action);
+}
+
+fn show_stored(status: &gtk::Image, stored: Option<bool>) {
+    let (icon, tip) = match stored {
+        Some(true) => ("object-select-symbolic", "Stored"),
+        Some(false) => (
+            "dialog-warning-symbolic",
+            "Not stored, so uploads with this uploader fail",
+        ),
+        None => ("", ""),
+    };
+    status.set_icon_name(Some(icon));
+    status.set_tooltip_text(Some(tip));
+    status.set_visible(stored.is_some());
+    status.update_property(&[gtk::accessible::Property::Description(tip)]);
+    match stored {
+        Some(false) => status.add_css_class("warning"),
+        _ => status.remove_css_class("warning"),
+    }
+}
+
+/// The secrets an uploader refers to, each once, in the order they appear.
+fn secret_names(uploader: &UploaderConfig) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for name in uploader.uploader.secret_names() {
+        if !names.iter().any(|seen| seen == name) {
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+
+fn dismissed(err: &glib::Error) -> bool {
+    err.matches(gtk::DialogError::Dismissed) || err.matches(gtk::DialogError::Cancelled)
+}
+
+fn first_line(text: &str) -> String {
+    text.lines().next().unwrap_or_default().to_owned()
+}
+
+/// `path` with the home folder written as `~`, for showing.
+fn display_path(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+/// How the config file names a folder: from `~` if it's in the home folder, so the setting still
+/// works if the home folder moves. `None` if the name isn't valid UTF-8.
+fn folder_setting(path: &Path, home: &Path) -> Option<String> {
+    let setting = match path.strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => PathBuf::from("~"),
+        Ok(rest) => Path::new("~").join(rest),
+        Err(_) => path.to_owned(),
+    };
+    setting.into_os_string().into_string().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folders_in_home_are_written_from_tilde() {
+        let home = Path::new("/home/me");
+        let setting = |path: &str| folder_setting(Path::new(path), home);
+        assert_eq!(
+            setting("/home/me/Pictures/Shots").as_deref(),
+            Some("~/Pictures/Shots")
+        );
+        assert_eq!(setting("/home/me").as_deref(), Some("~"));
+        assert_eq!(setting("/home/meow").as_deref(), Some("/home/meow"));
+        assert_eq!(setting("/srv/shots").as_deref(), Some("/srv/shots"));
+    }
+
+    #[test]
+    fn folder_names_that_arent_utf8_cant_be_written() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
+        let path = Path::new(OsStr::from_bytes(b"/srv/\xff"));
+        assert_eq!(folder_setting(path, Path::new("/home/me")), None);
+    }
+
+    #[test]
+    fn paths_in_home_are_shown_from_tilde() {
+        let home = Path::new("/home/me");
+        let shown = |path: &str| display_path(Path::new(path), home);
+        assert_eq!(
+            shown("/home/me/.config/tidepool/config.toml"),
+            "~/.config/tidepool/config.toml"
+        );
+        assert_eq!(shown("/home/me"), "~");
+        assert_eq!(shown("/etc/tidepool"), "/etc/tidepool");
+    }
+
+    #[test]
+    fn folder_settings_round_trip_through_the_config() {
+        // What the dialog writes is read back as the same folder.
+        let home = Path::new("/home/me");
+        let path = Path::new("/home/me/Pictures/Shots");
+        let setting = folder_setting(path, home).unwrap();
+        let text = format!("version = 1\n[general]\nsave_folder = \"{setting}\"\n");
+        let config = Config::parse(&text).unwrap();
+        assert_eq!(config.general.save_folder_in(home).as_deref(), Some(path));
+    }
+}

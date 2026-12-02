@@ -1,26 +1,19 @@
 //! Uploading captures with the uploaders set up in the config file (ADR-0006).
 
-use std::{path::PathBuf, sync::Arc, sync::OnceLock};
+use std::{sync::Arc, sync::OnceLock};
 
 use anyhow::Context as _;
-use gtk::glib;
 use tidepool_core::{
     config::Config,
     secrets::{self, Secrets},
     upload::{Image, Success},
 };
 
-use crate::runtime::runtime;
-
-/// Where the config file lives: `~/.config/tidepool/config.toml` unless `XDG_CONFIG_HOME` says
-/// otherwise.
-pub fn config_path() -> PathBuf {
-    glib::user_config_dir().join("tidepool").join("config.toml")
-}
+use crate::{config_file, runtime::runtime};
 
 /// Uploads a PNG with the first configured uploader that succeeds.
 pub async fn upload(png: Arc<Vec<u8>>, file_name: String) -> anyhow::Result<Success> {
-    let path = config_path();
+    let path = config_file::path();
     runtime()
         .spawn(async move {
             let config = Config::load(&path)
@@ -28,7 +21,7 @@ pub async fn upload(png: Arc<Vec<u8>>, file_name: String) -> anyhow::Result<Succ
             let chain = config.chain();
             anyhow::ensure!(
                 !chain.is_empty(),
-                "no uploaders are set up; add one to {}",
+                "no uploaders are set up; add one in Preferences or {}",
                 path.display()
             );
             // Uploaders whose secrets are missing fail on their own, so a keyring problem only

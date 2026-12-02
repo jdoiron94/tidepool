@@ -4,6 +4,11 @@
 //! ```toml
 //! version = 1
 //!
+//! [general]
+//! save_folder = "~/Pictures/Screenshots"
+//! notifications = true
+//! confirm_region = false
+//!
 //! [[uploaders]]
 //! name = "My host"
 //! type = "http"
@@ -26,6 +31,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::upload::{Chain, ChainEntry, HttpConfig, HttpUploader, S3Config, S3Uploader, Uploader};
 
+pub mod edit;
+
 /// The config format this build reads.
 pub const VERSION: u32 = 1;
 
@@ -34,8 +41,43 @@ const DEFAULT_RETRIES: u32 = 1;
 
 #[derive(Debug, Clone, Default)]
 pub struct Config {
+    pub general: General,
     /// In priority order.
     pub uploaders: Vec<UploaderConfig>,
+}
+
+/// Settings for every capture, from the `[general]` table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct General {
+    /// Where captures are saved, as written: an absolute path, or one starting with `~/`. `None`
+    /// is the default, a Tidepool folder in the user's Pictures folder.
+    pub save_folder: Option<String>,
+    /// Show a notification after each capture.
+    pub notifications: bool,
+    /// Region capture waits for Enter, so the selection can be adjusted first, rather than
+    /// capturing when the mouse button is released.
+    pub confirm_region: bool,
+}
+
+impl Default for General {
+    fn default() -> Self {
+        Self {
+            save_folder: None,
+            notifications: true,
+            confirm_region: false,
+        }
+    }
+}
+
+impl General {
+    /// The save folder, with a leading `~` standing for `home`.
+    pub fn save_folder_in(&self, home: &Path) -> Option<PathBuf> {
+        let folder = self.save_folder.as_deref()?;
+        Some(match folder.strip_prefix('~') {
+            Some(rest) => home.join(rest.trim_start_matches('/')),
+            None => PathBuf::from(folder),
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -65,8 +107,12 @@ pub enum ConfigError {
         name: String,
         problem: String,
     },
+    #[error("[general]: {0}")]
+    General(String),
     #[error("could not write the uploader as TOML: {0}")]
     Write(#[from] toml::ser::Error),
+    #[error("{0}")]
+    Edit(String),
 }
 
 #[derive(Deserialize)]
@@ -74,7 +120,36 @@ pub enum ConfigError {
 struct RawConfig {
     version: u32,
     #[serde(default)]
+    general: RawGeneral,
+    #[serde(default)]
     uploaders: Vec<toml::Table>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawGeneral {
+    save_folder: Option<String>,
+    notifications: Option<bool>,
+    confirm_region: Option<bool>,
+}
+
+impl RawGeneral {
+    fn read(self) -> Result<General, ConfigError> {
+        let defaults = General::default();
+        if let Some(folder) = &self.save_folder {
+            let absolute = folder.starts_with('/') || folder == "~" || folder.starts_with("~/");
+            if !absolute {
+                return Err(ConfigError::General(format!(
+                    "save_folder must be an absolute path or start with ~/, not `{folder}`"
+                )));
+            }
+        }
+        Ok(General {
+            save_folder: self.save_folder,
+            notifications: self.notifications.unwrap_or(defaults.notifications),
+            confirm_region: self.confirm_region.unwrap_or(defaults.confirm_region),
+        })
+    }
 }
 
 /// The settings every uploader has, whatever its type.
@@ -115,6 +190,7 @@ impl Config {
         if raw.version != VERSION {
             return Err(ConfigError::Version { found: raw.version });
         }
+        let general = raw.general.read()?;
         let mut names = HashSet::new();
         let uploaders = raw
             .uploaders
@@ -132,7 +208,7 @@ impl Config {
                 Ok(uploader)
             })
             .collect::<Result<_, _>>()?;
-        Ok(Self { uploaders })
+        Ok(Self { general, uploaders })
     }
 
     /// The enabled uploaders, in order.
@@ -266,6 +342,40 @@ mod tests {
     }
 
     const FIRST: &str = "# Mine\nversion = 1\n\n[[uploaders]]\nname = \"first\"\ntype = \"http\"\nrequest_url = \"https://a.example/\"\n";
+
+    #[test]
+    fn general_settings_have_defaults() {
+        let config = Config::parse("version = 1").unwrap();
+        assert_eq!(config.general, General::default());
+        assert!(config.general.notifications);
+        assert!(!config.general.confirm_region);
+        assert_eq!(config.general.save_folder_in(Path::new("/home/me")), None);
+    }
+
+    #[test]
+    fn save_folders_can_start_with_home() {
+        let home = Path::new("/home/me");
+        let folder = |text: &str| {
+            Config::parse(&format!("version = 1\n[general]\nsave_folder = \"{text}\""))
+                .map(|config| config.general.save_folder_in(home))
+        };
+        assert_eq!(
+            folder("~/Shots").unwrap(),
+            Some(PathBuf::from("/home/me/Shots"))
+        );
+        assert_eq!(folder("~").unwrap(), Some(PathBuf::from("/home/me")));
+        assert_eq!(
+            folder("/srv/shots").unwrap(),
+            Some(PathBuf::from("/srv/shots"))
+        );
+        let relative = folder("Shots").unwrap_err().to_string();
+        assert!(relative.contains("absolute path"), "{relative}");
+    }
+
+    #[test]
+    fn unknown_general_settings_are_mistakes() {
+        assert!(Config::parse("version = 1\n[general]\nnotify = true").is_err());
+    }
 
     #[test]
     fn added_uploaders_go_last_and_keep_the_rest_of_the_file() {

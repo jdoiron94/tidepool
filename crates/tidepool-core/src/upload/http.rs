@@ -141,6 +141,15 @@ impl HttpUploader {
         })
     }
 
+    /// The host uploads go to, or the request URL as written if it doesn't name one.
+    pub fn host(&self) -> String {
+        let source = self.request_url.source();
+        Url::parse(source)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_owned))
+            .unwrap_or_else(|| source.to_owned())
+    }
+
     /// The secrets the request refers to.
     pub fn secret_names(&self) -> impl Iterator<Item = &str> {
         std::iter::once(&self.request_url)

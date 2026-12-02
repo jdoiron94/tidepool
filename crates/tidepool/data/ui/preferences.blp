@@ -1,0 +1,128 @@
+using Gtk 4.0;
+using Adw 1;
+
+translation-domain "tidepool";
+
+template $TidepoolPreferences: Adw.PreferencesDialog {
+  Adw.PreferencesPage {
+    title: _("General");
+    icon-name: "preferences-system-symbolic";
+
+    banner: Adw.Banner general_banner {
+      use-markup: false;
+      button-label: _("Open File");
+      action-name: "preferences.open-config";
+    };
+
+    Adw.PreferencesGroup general_group {
+      title: _("Saving");
+
+      Adw.ActionRow save_folder_row {
+        title: _("Save Folder");
+        activatable-widget: choose_folder_button;
+
+        [suffix]
+        Gtk.Button reset_folder_button {
+          icon-name: "edit-undo-symbolic";
+          tooltip-text: _("Use the Default Folder");
+          valign: center;
+          action-name: "preferences.reset-save-folder";
+
+          styles [
+            "flat",
+          ]
+        }
+
+        [suffix]
+        Gtk.Button choose_folder_button {
+          icon-name: "folder-open-symbolic";
+          tooltip-text: _("Choose Folder");
+          valign: center;
+          action-name: "preferences.choose-save-folder";
+
+          styles [
+            "flat",
+          ]
+        }
+      }
+    }
+
+    Adw.PreferencesGroup capture_group {
+      title: _("Capturing");
+
+      Adw.SwitchRow confirm_region_row {
+        title: _("Confirm Region Selection");
+        subtitle: _("Keep the selection after the mouse button is released, so it can be adjusted, and capture it with Enter");
+      }
+
+      Adw.SwitchRow notifications_row {
+        title: _("Notifications");
+        subtitle: _("Show a notification after each capture");
+      }
+    }
+  }
+
+  Adw.PreferencesPage {
+    title: _("Uploaders");
+    icon-name: "send-to-symbolic";
+
+    banner: Adw.Banner uploaders_banner {
+      use-markup: false;
+      button-label: _("Open File");
+      action-name: "preferences.open-config";
+    };
+
+    Adw.PreferencesGroup uploaders_group {
+      title: _("Uploaders");
+      description: _("Uploads go to the first of these that succeeds");
+
+      header-suffix: Gtk.Button import_button {
+        tooltip-text: _("Import a ShareX Custom Uploader");
+        valign: center;
+        action-name: "preferences.import";
+
+        child: Adw.ButtonContent {
+          icon-name: "document-open-symbolic";
+          label: _("_Import…");
+          use-underline: true;
+        };
+
+        styles [
+          "flat",
+        ]
+      };
+
+      Adw.ActionRow no_uploaders_row {
+        title: _("No Uploaders");
+        subtitle: _("Import a ShareX custom uploader (.sxcu), or add one to the config file");
+
+        styles [
+          "dim-label",
+        ]
+      }
+    }
+
+    Adw.PreferencesGroup {
+      title: _("Config File");
+      description: _("These settings are kept in this file, which can also be edited by hand");
+
+      Adw.ActionRow config_file_row {
+        title: _("Location");
+        use-markup: false;
+        activatable-widget: open_config_button;
+
+        styles [
+          "property",
+        ]
+
+        [suffix]
+        Gtk.Button open_config_button {
+          label: _("_Open");
+          use-underline: true;
+          valign: center;
+          action-name: "preferences.open-config";
+        }
+      }
+    }
+  }
+}

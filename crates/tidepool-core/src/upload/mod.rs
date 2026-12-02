@@ -121,6 +121,14 @@ pub enum Uploader {
 }
 
 impl Uploader {
+    /// A short description for lists, such as “HTTP · img.example.com”.
+    pub fn summary(&self) -> String {
+        match self {
+            Self::Http(uploader) => format!("HTTP · {}", uploader.host()),
+            Self::S3(uploader) => format!("S3 · {}", uploader.bucket_name()),
+        }
+    }
+
     /// The secrets the uploader refers to.
     pub fn secret_names(&self) -> Vec<&str> {
         match self {

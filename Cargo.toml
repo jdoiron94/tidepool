@@ -44,6 +44,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tidepool-capture = { path = "crates/tidepool-capture" }
 tidepool-core = { path = "crates/tidepool-core" }
 toml = "1"
+toml_edit = "0.25"
 url = "2.5"
 wayland-client = "0.31"
 wiremock = "0.6"

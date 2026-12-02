@@ -56,6 +56,15 @@ See [ADR-0003](adr/0003-hotkeys-run-workflows.md).
 - Global hotkeys through the GlobalShortcuts portal where the desktop provides it
 - CLI commands to bind in the compositor config everywhere else
 
+### Preferences
+
+See [ADR-0011](adr/0011-settings-window-edits-config-file.md).
+
+- Save folder, notifications and region confirmation
+- Uploader list: turn on and off, reorder, remove, import `.sxcu` files, store secrets
+- Forms to add and edit HTTP and S3 uploaders
+- Every setting kept in the config file, which stays editable by hand
+
 ### History and integration
 
 - History window: thumbnails, copy again, open, upload again, delete the remote copy
