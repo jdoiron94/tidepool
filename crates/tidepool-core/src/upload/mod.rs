@@ -121,7 +121,8 @@ pub enum Uploader {
 }
 
 impl Uploader {
-    fn secret_names(&self) -> Vec<&str> {
+    /// The secrets the uploader refers to.
+    pub fn secret_names(&self) -> Vec<&str> {
         match self {
             Self::Http(uploader) => uploader.secret_names().collect(),
             Self::S3(uploader) => uploader.secret_names().collect(),

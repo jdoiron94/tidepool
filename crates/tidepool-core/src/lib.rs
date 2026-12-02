@@ -5,4 +5,5 @@
 pub mod config;
 pub mod output;
 pub mod secrets;
+pub mod sxcu;
 pub mod upload;

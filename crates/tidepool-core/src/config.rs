@@ -22,7 +22,7 @@
 
 use std::{collections::HashSet, path::Path, path::PathBuf, time::Duration};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::upload::{Chain, ChainEntry, HttpConfig, HttpUploader, S3Config, S3Uploader, Uploader};
 
@@ -65,6 +65,8 @@ pub enum ConfigError {
         name: String,
         problem: String,
     },
+    #[error("could not write the uploader as TOML: {0}")]
+    Write(#[from] toml::ser::Error),
 }
 
 #[derive(Deserialize)]
@@ -150,6 +152,42 @@ impl Config {
     }
 }
 
+/// The text of a config file with an `http` uploader added after the others, so it's tried last.
+/// `existing` is the file's current text, or `None` if there's no file yet. The rest of the file,
+/// comments included, is kept as it is, and the result is read back to check it.
+pub fn add_http_uploader(
+    existing: Option<&str>,
+    name: &str,
+    uploader: &HttpConfig,
+) -> Result<String, ConfigError> {
+    #[derive(Serialize)]
+    struct Entry<'a> {
+        name: &'a str,
+        #[serde(rename = "type")]
+        kind: &'static str,
+        #[serde(flatten)]
+        uploader: &'a HttpConfig,
+    }
+    #[derive(Serialize)]
+    struct File<'a> {
+        uploaders: [Entry<'a>; 1],
+    }
+    let entry = toml::to_string(&File {
+        uploaders: [Entry {
+            name,
+            kind: "http",
+            uploader,
+        }],
+    })?;
+    let start = match existing.map(str::trim_end) {
+        Some(text) if !text.is_empty() => text.to_owned(),
+        _ => format!("version = {VERSION}"),
+    };
+    let text = format!("{start}\n\n{entry}");
+    Config::parse(&text)?;
+    Ok(text)
+}
+
 /// Reads one `[[uploaders]]` table. The common settings and the type's own settings are read
 /// separately so that each rejects keys it doesn't know.
 fn parse_uploader(mut table: toml::Table, position: usize) -> Result<UploaderConfig, ConfigError> {
@@ -204,7 +242,74 @@ fn parse_uploader(mut table: toml::Table, position: usize) -> Result<UploaderCon
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
+    use crate::upload::{BodyKind, HttpMethod};
+
+    fn imported() -> HttpConfig {
+        HttpConfig {
+            request_url: "https://b.example/up".to_owned(),
+            method: HttpMethod::Put,
+            parameters: BTreeMap::new(),
+            headers: BTreeMap::from([
+                ("Authorization".to_owned(), "{secret:b-auth}".to_owned()),
+                ("X-Album".to_owned(), "shots".to_owned()),
+            ]),
+            body: BodyKind::Multipart,
+            arguments: BTreeMap::new(),
+            file_form_name: "image".to_owned(),
+            url: "{json:data.link}".to_owned(),
+            deletion_url: None,
+            error_message: Some("{json:error}".to_owned()),
+        }
+    }
+
+    const FIRST: &str = "# Mine\nversion = 1\n\n[[uploaders]]\nname = \"first\"\ntype = \"http\"\nrequest_url = \"https://a.example/\"\n";
+
+    #[test]
+    fn added_uploaders_go_last_and_keep_the_rest_of_the_file() {
+        let text = add_http_uploader(Some(FIRST), "second", &imported()).unwrap();
+        assert_eq!(
+            text,
+            format!(
+                "{}\n\n{}",
+                FIRST.trim_end(),
+                r#"[[uploaders]]
+name = "second"
+type = "http"
+request_url = "https://b.example/up"
+method = "PUT"
+file_form_name = "image"
+url = "{json:data.link}"
+error_message = "{json:error}"
+
+[uploaders.headers]
+Authorization = "{secret:b-auth}"
+X-Album = "shots"
+"#
+            )
+        );
+        let config = Config::parse(&text).unwrap();
+        let names: Vec<_> = config.uploaders.iter().map(|u| u.name.as_str()).collect();
+        assert_eq!(names, ["first", "second"]);
+    }
+
+    #[test]
+    fn adding_to_no_file_starts_one() {
+        let text = add_http_uploader(None, "only", &imported()).unwrap();
+        assert!(
+            text.starts_with("version = 1\n\n[[uploaders]]\nname = \"only\""),
+            "{text}"
+        );
+        assert_eq!(Config::parse(&text).unwrap().uploaders.len(), 1);
+    }
+
+    #[test]
+    fn added_uploaders_need_their_own_name() {
+        let err = add_http_uploader(Some(FIRST), "first", &imported()).unwrap_err();
+        assert!(err.to_string().contains("same name"), "{err}");
+    }
 
     fn error(text: &str) -> String {
         Config::parse(text).unwrap_err().to_string()

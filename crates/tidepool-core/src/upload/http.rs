@@ -8,7 +8,7 @@ use reqwest::{
     header::{CONTENT_TYPE, HeaderName, HeaderValue},
     multipart::{Form, Part},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{
     Image, UploadError, Uploaded, excerpt, read_body,
@@ -16,31 +16,37 @@ use super::{
 };
 use crate::secrets::Secrets;
 
-/// A custom HTTP uploader as written in the config file.
-#[derive(Debug, Clone, Deserialize)]
+/// A custom HTTP uploader as written in the config file. Settings left at their defaults aren't
+/// written out.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HttpConfig {
     pub request_url: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub method: HttpMethod,
     /// Query parameters added to the request URL.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parameters: BTreeMap<String, String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_default")]
     pub body: BodyKind,
     /// Extra form fields sent with a multipart upload.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub arguments: BTreeMap<String, String>,
     /// The form field the image is sent in, for a multipart upload.
-    #[serde(default = "default_file_form_name")]
+    #[serde(
+        default = "default_file_form_name",
+        skip_serializing_if = "is_default_file_form_name"
+    )]
     pub file_form_name: String,
     /// Where the link to the upload is in the response.
-    #[serde(default = "default_url")]
+    #[serde(default = "default_url", skip_serializing_if = "is_default_url")]
     pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub deletion_url: Option<String>,
     /// What to show from a failed response. Without it, the start of the response is shown.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub error_message: Option<String>,
 }
 
@@ -48,11 +54,23 @@ fn default_file_form_name() -> String {
     "file".to_owned()
 }
 
+fn is_default_file_form_name(name: &str) -> bool {
+    name == "file"
+}
+
 fn default_url() -> String {
     "{response}".to_owned()
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+fn is_default_url(url: &str) -> bool {
+    url == "{response}"
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum HttpMethod {
     #[default]
@@ -62,7 +80,7 @@ pub enum HttpMethod {
 }
 
 /// How the image is sent.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BodyKind {
     /// As a file field in a `multipart/form-data` form, with the arguments as other fields.

@@ -1,6 +1,8 @@
 //! The command line. The same binary is the app and its CLI (ADR-0002): a command run while
 //! Tidepool is already running is forwarded to the running instance.
 
+use std::path::PathBuf;
+
 use clap::{Parser, Subcommand};
 
 #[derive(Debug, Parser, PartialEq)]
@@ -29,6 +31,25 @@ pub enum Command {
     Secret {
         #[command(subcommand)]
         action: SecretAction,
+    },
+    /// Add uploaders to the config file.
+    Uploader {
+        #[command(subcommand)]
+        action: UploaderAction,
+    },
+}
+
+#[derive(Debug, Subcommand, PartialEq)]
+pub enum UploaderAction {
+    /// Import a ShareX custom uploader (.sxcu file) as an http uploader, tried after the
+    /// uploaders already set up. Values that look like credentials, such as an Authorization
+    /// header, are moved into the keyring.
+    Import {
+        /// The .sxcu file.
+        file: PathBuf,
+        /// What to call the uploader, instead of the name in the file.
+        #[arg(long)]
+        name: Option<String>,
     },
 }
 
@@ -134,6 +155,28 @@ mod tests {
                 upload: false,
                 no_notify: true,
                 mode: CaptureMode::Desktop
+            })
+        );
+    }
+
+    #[test]
+    fn parses_uploader_import() {
+        let cli = Cli::try_parse_from([
+            "tidepool",
+            "uploader",
+            "import",
+            "host.sxcu",
+            "--name",
+            "Mine",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.command,
+            Some(Command::Uploader {
+                action: UploaderAction::Import {
+                    file: PathBuf::from("host.sxcu"),
+                    name: Some("Mine".to_owned()),
+                }
             })
         );
     }

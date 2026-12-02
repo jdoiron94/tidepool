@@ -7,6 +7,7 @@ mod runtime;
 mod secret;
 mod selector;
 mod upload;
+mod uploaders;
 mod window;
 
 use std::{cell::Cell, rc::Rc};
@@ -34,13 +35,16 @@ struct Invocations {
 
 fn main() -> glib::ExitCode {
     init_logging();
-    // Secrets are read from this process's terminal, so these commands run here rather than in
-    // the primary instance.
-    if let Ok(Cli {
-        command: Some(Command::Secret { action }),
-    }) = Cli::try_parse()
-    {
-        return secret::run(action);
+    // Secrets are read from this process's terminal, and an import may store some, so these
+    // commands run here rather than in the primary instance.
+    match Cli::try_parse() {
+        Ok(Cli {
+            command: Some(Command::Secret { action }),
+        }) => return secret::run(action),
+        Ok(Cli {
+            command: Some(Command::Uploader { action }),
+        }) => return uploaders::run(action),
+        _ => {}
     }
 
     gio::resources_register_include!("tidepool.gresource")
@@ -126,9 +130,9 @@ fn handle_command_line(
             app.activate();
             glib::ExitCode::SUCCESS
         }
-        Some(Command::Secret { .. }) => {
+        Some(Command::Secret { .. } | Command::Uploader { .. }) => {
             // Handled in `main` before a command line can be forwarded.
-            cmdline.printerr_literal("tidepool: secret commands can't be forwarded\n");
+            cmdline.printerr_literal("tidepool: secret and uploader commands can't be forwarded\n");
             glib::ExitCode::FAILURE
         }
         Some(Command::Capture {

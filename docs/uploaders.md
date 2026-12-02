@@ -48,7 +48,7 @@ It's typed without being shown. It can also be piped in, as in `pass show my-hos
 
 ## The `http` uploader
 
-The custom HTTP uploader works with almost any host. Its settings use the same names as a ShareX custom uploader (`.sxcu` file), so an existing ShareX uploader can be copied over by hand. Importing `.sxcu` files directly is planned.
+The custom HTTP uploader works with almost any host. Its settings use the same names as a ShareX custom uploader (`.sxcu` file), so an existing ShareX uploader can be [imported](#importing-sharex-uploaders).
 
 | Key | Meaning | Default |
 | --- | --- | --- |
@@ -154,4 +154,16 @@ Mistakes such as an unknown key, an unknown placeholder or an invalid regular ex
 
 ## Compared with ShareX
 
-Tidepool supports the subset of ShareX's custom uploader syntax above. These aren't supported: other body types (`FormURLEncoded`, `JSON`, `XML`), `{xml:...}`, `{random:...}`, `{select:...}`, `{prompt:...}`, `{base64:...}`, `{inputbox}`, `{outputbox}`, nested placeholders, and the older `$json:...$` syntax.
+Tidepool supports the subset of ShareX's custom uploader syntax above. These aren't supported: request methods other than `POST`, `PUT` and `PATCH`, other body types (`FormURLEncoded`, `JSON`, `XML`), `{xml:...}`, `{random:...}`, `{select:...}`, `{prompt:...}`, `{base64:...}`, `{inputbox}`, `{outputbox}`, nested placeholders, and the older `$json:...$` syntax.
+
+## Importing ShareX uploaders
+
+```sh
+tidepool uploader import my-host.sxcu
+```
+
+This adds a ShareX custom uploader (`.sxcu` file) to the config as an `http` uploader. It goes after the uploaders already there, so it's tried last; move its `[[uploaders]]` table up to try it sooner. Add `--name NAME` to call it something other than the name in the file, for example when an uploader with that name already exists.
+
+`.sxcu` files usually hold their API key in plain text. Rather than copy it into the config file, the import stores each value that looks like a credential in the keyring and writes `{secret:NAME}` in its place, naming it after the uploader and the setting, such as `my-host-authorization`. A value counts as a credential when the name of its header, parameter or form field contains `auth`, `key`, `token`, `secret`, `pass`, `session`, `cookie`, `hash`, `sig` or `credential`. Check what was imported, and move any other secret into the keyring yourself with `tidepool secret set`.
+
+If the uploader uses something Tidepool doesn't support, such as a `JSON` body or the `$json:...$` syntax of ShareX before version 13, the import stops without changing anything and says why. Settings Tidepool has no use for, such as `ThumbnailURL`, are left out, and the import lists them.
