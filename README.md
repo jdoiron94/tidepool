@@ -84,6 +84,8 @@ A notification shows each finished capture. Click it to open the image, or the l
 - **Uploaded:** Copy Link copies the link again.
 - **Upload failed:** Retry uploads the saved image again and copies its link.
 
+If the image couldn't be copied, a Copy Image button copies it.
+
 The buttons still work after Tidepool has exited: clicking one starts it again. Add `--no-notify` to a capture to skip its notification. On GNOME, notifications only appear once Tidepool is installed with its launcher; see [Installing](#installing).
 
 ### Every mode

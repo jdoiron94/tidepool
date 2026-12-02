@@ -159,12 +159,27 @@ pub async fn capture(
 pub async fn retry_upload(app: &adw::Application, path: &Path) -> anyhow::Result<Outcome> {
     // Connected before any Tidepool window opens, so it sees the keyboard focus arrive.
     let clipboard = clipboard();
+    let png = read_saved(path).await?;
+    Ok(upload_and_copy(app, &clipboard, png, path.to_owned()).await)
+}
+
+/// Copies the PNG of a capture saved at `path`, after copying it the first time failed.
+pub async fn copy_image(app: &adw::Application, path: &Path) -> Result<(), String> {
+    let clipboard = clipboard();
+    let png = read_saved(path).await.map_err(|err| format!("{err:#}"))?;
+    match provide(copy_through_flash(app, &clipboard).await, &png, app) {
+        None => Ok(()),
+        Some(reason) => Err(reason),
+    }
+}
+
+async fn read_saved(path: &Path) -> anyhow::Result<Arc<Vec<u8>>> {
     let read_path = path.to_owned();
     let png = runtime()
         .spawn_blocking(move || std::fs::read(&read_path))
         .await?
         .with_context(|| format!("could not read {}", path.display()))?;
-    Ok(upload_and_copy(app, &clipboard, Arc::new(png), path.to_owned()).await)
+    Ok(Arc::new(png))
 }
 
 /// Copies `text`, such as a link from a notification, through a flash window.

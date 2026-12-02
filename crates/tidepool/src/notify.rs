@@ -53,14 +53,18 @@ pub fn install_actions(app: &adw::Application) {
         spawn(app, async move { open_uri(&uri, token).await });
     });
     add_text_action(app, "copy-text", |app, text| {
-        let app = app.clone();
-        let hold = app.hold();
-        glib::spawn_future_local(async move {
-            let _hold = hold;
-            if let Err(reason) = capture::copy_text(&app, &text).await {
-                tracing::warn!(reason, "could not copy from the notification");
-            }
-        });
+        let copying = app.clone();
+        spawn_copy(
+            app,
+            async move { capture::copy_text(&copying, &text).await },
+        );
+    });
+    add_path_action(app, "copy-image", |app, path| {
+        let copying = app.clone();
+        spawn_copy(
+            app,
+            async move { capture::copy_image(&copying, &path).await },
+        );
     });
 }
 
@@ -74,6 +78,9 @@ pub fn outcome(app: &adw::Application, result: &anyhow::Result<Outcome>) {
             };
             let notification = with_image("Screenshot saved", &body, path);
             add_path_button(&notification, "Show in Files", "show-file", path);
+            if not_copied.is_some() {
+                add_path_button(&notification, "Copy Image", "copy-image", path);
+            }
             notification
         }
         Ok(Outcome::Uploaded {
@@ -109,6 +116,9 @@ pub fn outcome(app: &adw::Application, result: &anyhow::Result<Outcome>) {
             let notification = with_image("Upload failed", &body, path);
             notification.set_priority(gio::NotificationPriority::High);
             add_path_button(&notification, "Retry", "retry-upload", path);
+            if not_copied.is_some() {
+                add_path_button(&notification, "Copy Image", "copy-image", path);
+            }
             notification
         }
         Ok(Outcome::Cancelled) => return,
@@ -197,6 +207,17 @@ fn spawn(app: &adw::Application, work: impl Future<Output = anyhow::Result<()>> 
         };
         if let Err(err) = result {
             tracing::warn!("{err:#}");
+        }
+    });
+}
+
+/// Runs a copy from a notification on the main thread while holding the app, logging a failure.
+fn spawn_copy(app: &adw::Application, copy: impl Future<Output = Result<(), String>> + 'static) {
+    let hold = app.hold();
+    glib::spawn_future_local(async move {
+        let _hold = hold;
+        if let Err(reason) = copy.await {
+            tracing::warn!(reason, "could not copy from the notification");
         }
     });
 }
