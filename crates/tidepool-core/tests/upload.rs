@@ -9,7 +9,7 @@ use tidepool_core::{
     upload::{Chain, Image, UploadError, Uploaded, template::RenderError},
 };
 use wiremock::{
-    Mock, MockServer, ResponseTemplate,
+    Mock, MockServer, Request, ResponseTemplate,
     matchers::{body_bytes, body_string_contains, header, method, path, query_param},
 };
 
@@ -337,4 +337,106 @@ async fn when_everything_fails_each_failure_is_reported() {
     );
     // Request errors don't repeat the URL, which may hold a secret.
     assert!(!message.contains("127.0.0.1"), "{message}");
+}
+
+/// The value of a query parameter of `request`.
+fn query(request: &Request, name: &str) -> Option<String> {
+    request
+        .url
+        .query_pairs()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.into_owned())
+}
+
+#[tokio::test]
+async fn s3_upload_puts_a_signed_object() {
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .and(path("/shots/dir/shot.png"))
+        .and(header("content-type", "image/png"))
+        .and(header("x-amz-acl", "public-read"))
+        .and(body_bytes(PNG))
+        .and(query_param("X-Amz-Algorithm", "AWS4-HMAC-SHA256"))
+        .and(|request: &Request| {
+            // The access key and region are in the credential scope, the headers sent are signed,
+            // and the secret itself is nowhere in the request.
+            let credential = query(request, "X-Amz-Credential").unwrap_or_default();
+            let signed = query(request, "X-Amz-SignedHeaders").unwrap_or_default();
+            credential.starts_with("AKID/")
+                && credential.ends_with("/auto/s3/aws4_request")
+                && signed == "content-type;host;x-amz-acl"
+                && query(request, "X-Amz-Signature").is_some_and(|sig| sig.len() == 64)
+                && !request.url.as_str().contains("s3cret")
+        })
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let chain = chain(&format!(
+        r#"
+        [[uploaders]]
+        name = "bucket"
+        type = "s3"
+        endpoint = "{}"
+        region = "auto"
+        bucket = "shots"
+        path_style = true
+        access_key_id = "AKID"
+        secret_access_key = "{{secret:token}}"
+        key = "dir/{{filename}}"
+        public_url = "https://img.example.com"
+        acl = "public-read"
+        "#,
+        server.uri()
+    ));
+    assert_eq!(chain.secret_names(), ["token"]);
+    let success = chain
+        .upload(&reqwest::Client::new(), &image(), &secrets())
+        .await
+        .unwrap();
+    assert_eq!(
+        success.uploaded,
+        Uploaded {
+            url: "https://img.example.com/dir/shot.png".to_owned(),
+            deletion_url: None,
+        }
+    );
+}
+
+#[tokio::test]
+async fn s3_errors_report_the_code_and_message() {
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(403).set_body_string(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+            <Error><Code>SignatureDoesNotMatch</Code><Message>The request signature we calculated does not match the signature you provided.</Message></Error>"#,
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let chain = chain(&format!(
+        r#"
+        [[uploaders]]
+        name = "bucket"
+        type = "s3"
+        retries = 3
+        endpoint = "{}"
+        bucket = "shots"
+        path_style = true
+        access_key_id = "AKID"
+        secret_access_key = "{{secret:token}}"
+        "#,
+        server.uri()
+    ));
+    let failed = chain
+        .upload(&reqwest::Client::new(), &image(), &secrets())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        failed.to_string(),
+        "bucket: the server answered 403 Forbidden: SignatureDoesNotMatch: The request signature \
+         we calculated does not match the signature you provided."
+    );
 }

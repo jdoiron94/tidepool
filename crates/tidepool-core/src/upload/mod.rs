@@ -2,13 +2,15 @@
 //! enabled uploader is tried in order, with its own timeout and retries, until one succeeds.
 
 mod http;
+mod s3;
 pub mod template;
 
 use std::{sync::Arc, time::Duration};
 
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, Response, StatusCode};
 
 pub use self::http::{BodyKind, HttpConfig, HttpMethod, HttpUploader};
+pub use self::s3::{S3Config, S3Uploader};
 use self::template::RenderError;
 use crate::secrets::Secrets;
 
@@ -63,6 +65,39 @@ impl UploadError {
     }
 }
 
+/// The most of a response Tidepool reads. Upload responses are short; this stops a misbehaving
+/// server from filling memory.
+const MAX_RESPONSE: usize = 1 << 20;
+
+/// Reads a response's body, up to [`MAX_RESPONSE`] of it.
+async fn read_body(response: &mut Response) -> Result<String, UploadError> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(UploadError::request)? {
+        body.extend_from_slice(&chunk);
+        if body.len() > MAX_RESPONSE {
+            body.truncate(MAX_RESPONSE);
+            break;
+        }
+    }
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
+/// The start of a response, on one line, for error messages. Control characters are dropped: a
+/// response could otherwise put terminal escape sequences or NUL bytes into a message.
+fn excerpt(text: &str) -> String {
+    const LIMIT: usize = 200;
+    let printable: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let line: String = printable.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(LIMIT) {
+        Some((end, _)) => format!("{}…", &line[..end]),
+        None if line.is_empty() => "(empty response)".to_owned(),
+        None => line,
+    }
+}
+
 /// A request error with its root cause, such as “error sending request: Connection refused”.
 /// reqwest's own message leaves the cause out.
 fn describe(err: &reqwest::Error) -> String {
@@ -82,12 +117,14 @@ fn describe(err: &reqwest::Error) -> String {
 #[derive(Debug, Clone)]
 pub enum Uploader {
     Http(HttpUploader),
+    S3(S3Uploader),
 }
 
 impl Uploader {
     fn secret_names(&self) -> Vec<&str> {
         match self {
             Self::Http(uploader) => uploader.secret_names().collect(),
+            Self::S3(uploader) => uploader.secret_names().collect(),
         }
     }
 
@@ -100,6 +137,7 @@ impl Uploader {
     ) -> Result<Uploaded, UploadError> {
         match self {
             Self::Http(uploader) => uploader.upload(client, image, secrets, timeout).await,
+            Self::S3(uploader) => uploader.upload(client, image, secrets, timeout).await,
         }
     }
 }
@@ -236,5 +274,26 @@ impl Chain {
                 result => return result,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn excerpts_are_one_short_line() {
+        assert_eq!(excerpt("  a\n\n b  "), "a b");
+        assert_eq!(excerpt(""), "(empty response)");
+        let long = "x".repeat(300);
+        assert_eq!(excerpt(&long).chars().count(), 201);
+    }
+
+    #[test]
+    fn excerpts_drop_control_characters() {
+        assert_eq!(
+            excerpt("bad\0bytes \x1b[31mred\x1b[0m"),
+            "bad bytes [31mred [0m"
+        );
     }
 }

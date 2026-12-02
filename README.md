@@ -2,14 +2,14 @@
 
 A screenshot utility for Wayland desktops. Capture a region, a window or a whole screen, then save it, upload it to your preferred image hosts, or both, with the image or link copied to your clipboard.
 
-> **Status:** early development. Region, window, monitor and whole-desktop capture work on GNOME through the desktop portal: each capture is saved to `~/Pictures/Tidepool` and copied to the clipboard, or uploaded with a custom HTTP uploader and its link copied. A notification shows how each capture went. Imgur and S3 uploads, settings, history and hotkeys aren't built yet.
+> **Status:** early development. Region, window, monitor and whole-desktop capture work on GNOME through the desktop portal: each capture is saved to `~/Pictures/Tidepool` and copied to the clipboard, or uploaded and its link copied, through a custom HTTP uploader or to S3-compatible storage. A notification shows how each capture went. Settings, history and hotkeys aren't built yet.
 
 ## Planned features
 
 - Region, window, single-monitor and all-monitor capture
 - Region selection over a frozen frame, with a magnifier and live size readout
 - Local saving with filename templates and PNG, JPEG or WebP output
-- Uploads to a prioritized list of hosts with automatic fallback: custom HTTP uploaders (ShareX `.sxcu` compatible), S3-compatible storage and Imgur
+- Uploads to a prioritized list of hosts with automatic fallback: custom HTTP uploaders (ShareX `.sxcu` compatible) and S3-compatible storage such as AWS S3, Cloudflare R2, Backblaze B2 and MinIO
 - Hotkeys that run workflows, such as "select a region, upload it, copy the link"
 - Upload history, notifications, a tray icon, and a CLI and D-Bus interface for scripting
 

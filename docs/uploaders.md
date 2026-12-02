@@ -41,7 +41,7 @@ It's typed without being shown. It can also be piped in, as in `pass show my-hos
 | Key | Meaning | Default |
 | --- | --- | --- |
 | `name` | Shown in messages. Must be unique. | required |
-| `type` | The kind of uploader. Only `http` exists so far; Imgur and S3-compatible storage are planned. | required |
+| `type` | The kind of uploader: [`http`](#the-http-uploader) for almost any image host, or [`s3`](#the-s3-uploader) for S3-compatible storage. | required |
 | `enabled` | Set to `false` to skip the uploader without deleting it. | `true` |
 | `timeout` | Seconds to wait for each attempt. | `60` |
 | `retries` | How many more times to try after a failure that might be temporary: a connection problem, a timeout, a `429` or `408` answer, or a server error (`5xx`). Other failures move straight on to the next uploader. | `1` |
@@ -65,16 +65,78 @@ The custom HTTP uploader works with almost any host. Its settings use the same n
 
 The upload counts as successful when the server answers with a `2xx` status and `url` gives an `http` or `https` link.
 
+### Example: Imgur
+
+Imgur no longer registers new API apps, so this only works with a client ID you registered before it stopped.
+
+```toml
+[[uploaders]]
+name = "Imgur"
+type = "http"
+request_url = "https://api.imgur.com/3/image"
+headers = { Authorization = "Client-ID {secret:imgur}" }
+file_form_name = "image"
+url = "{json:data.link}"
+error_message = "{json:data.error}"
+```
+
+Store the client ID with `tidepool secret set imgur`.
+
+## The `s3` uploader
+
+The `s3` uploader puts the capture in a bucket on Amazon S3 or any storage with the same API, such as Cloudflare R2, Backblaze B2, MinIO or Garage. Each request is signed with AWS Signature Version 4, so the secret key itself is never sent.
+
+| Key | Meaning | Default |
+| --- | --- | --- |
+| `endpoint` | The service's address, such as `https://s3.eu-west-1.amazonaws.com`. | required |
+| `region` | The bucket's region. Cloudflare R2 uses `auto`. | `us-east-1` |
+| `bucket` | The bucket's name. | required |
+| `access_key_id` | The access key ID, written out or as `{secret:NAME}`. | required |
+| `secret_access_key` | The secret access key. It must come from the keyring, written as `{secret:NAME}`. | required |
+| `key` | The object's name in the bucket. It can include folders and placeholders, as in `screenshots/{filename}`. | `{filename}` |
+| `public_url` | The address the bucket's objects are served from, such as a custom domain. The link is this address followed by the key. | the object's address in the bucket |
+| `path_style` | `true` puts the bucket in the path (`https://host/bucket/key`) instead of the host name (`https://bucket.host/key`). MinIO and Garage usually need this. | `false` |
+| `acl` | A canned ACL for the upload, such as `public-read`. Leave it out for buckets with ACLs turned off, as new AWS buckets have by default: they reject uploads that set one. | none |
+
+The link only works if the uploaded object can be read publicly, for example through a bucket policy, a public domain such as Cloudflare R2's, or `acl`. Deleting uploads from Tidepool isn't supported yet.
+
+For Cloudflare R2, served from a custom domain:
+
+```toml
+[[uploaders]]
+name = "R2"
+type = "s3"
+endpoint = "https://ACCOUNT_ID.r2.cloudflarestorage.com"
+region = "auto"
+bucket = "screenshots"
+access_key_id = "{secret:r2-key-id}"
+secret_access_key = "{secret:r2-secret}"
+public_url = "https://img.example.com"
+```
+
+For MinIO on your own network:
+
+```toml
+[[uploaders]]
+name = "Home server"
+type = "s3"
+endpoint = "http://nas.local:9000"
+bucket = "screenshots"
+path_style = true
+access_key_id = "tidepool"
+secret_access_key = "{secret:minio}"
+```
+
 ## Placeholders
 
-Values can include placeholders in braces. The request settings (`request_url`, `parameters`, `headers` and `arguments`) can use:
+Values can include placeholders in braces. The request settings (`request_url`, `parameters`, `headers` and `arguments` for `http`, and `access_key_id`, `secret_access_key` and `key` for `s3`) can use:
 
 | Placeholder | Becomes |
 | --- | --- |
 | `{filename}` | The capture's file name, such as `Tidepool_2026-11-29_21-30-00.png`. |
 | `{secret:NAME}` | The secret stored as `NAME`. If it's missing, that uploader fails and the next one is tried. Tidepool's own addition; ShareX doesn't have it. |
 
-The response settings (`url`, `deletion_url` and `error_message`) can use:
+The `http` uploader's response settings (`url`, `deletion_url` and `error_message`) can use:
 
 | Placeholder | Becomes |
 | --- | --- |

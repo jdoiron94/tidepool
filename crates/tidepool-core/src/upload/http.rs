@@ -11,14 +11,10 @@ use reqwest::{
 use serde::Deserialize;
 
 use super::{
-    Image, UploadError, Uploaded,
+    Image, UploadError, Uploaded, excerpt, read_body,
     template::{RequestContext, ResponseContext, Template, TemplateError, Use},
 };
 use crate::secrets::Secrets;
-
-/// The most of a response Tidepool reads. Upload responses are short; this stops a misbehaving
-/// server from filling memory.
-const MAX_RESPONSE: usize = 1 << 20;
 
 /// A custom HTTP uploader as written in the config file.
 #[derive(Debug, Clone, Deserialize)]
@@ -189,15 +185,7 @@ impl HttpUploader {
         let status = response.status();
         let final_url = response.url().to_string();
         let headers = response.headers().clone();
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(UploadError::request)? {
-            body.extend_from_slice(&chunk);
-            if body.len() > MAX_RESPONSE {
-                body.truncate(MAX_RESPONSE);
-                break;
-            }
-        }
-        let body = String::from_utf8_lossy(&body);
+        let body = read_body(&mut response).await?;
         let response = ResponseContext::new(&image.file_name, &body, &final_url, &headers);
 
         if !status.is_success() {
@@ -235,33 +223,9 @@ fn web_link(text: &str) -> Option<String> {
         .map(String::from)
 }
 
-/// The start of a response, on one line, for error messages. Control characters are dropped: a
-/// response could otherwise put terminal escape sequences or NUL bytes into a message.
-fn excerpt(text: &str) -> String {
-    const LIMIT: usize = 200;
-    let printable: String = text
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let line: String = printable.split_whitespace().collect::<Vec<_>>().join(" ");
-    match line.char_indices().nth(LIMIT) {
-        Some((end, _)) => format!("{}…", &line[..end]),
-        None if line.is_empty() => "(empty response)".to_owned(),
-        None => line,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn excerpts_drop_control_characters() {
-        assert_eq!(
-            excerpt("bad\0bytes \x1b[31mred\x1b[0m"),
-            "bad bytes [31mred [0m"
-        );
-    }
 
     #[test]
     fn only_web_links_count() {
@@ -271,13 +235,5 @@ mod tests {
         );
         assert_eq!(web_link("ftp://x.example/a"), None);
         assert_eq!(web_link("not a link"), None);
-    }
-
-    #[test]
-    fn excerpts_are_one_short_line() {
-        assert_eq!(excerpt("  a\n\n b  "), "a b");
-        assert_eq!(excerpt(""), "(empty response)");
-        let long = "x".repeat(300);
-        assert_eq!(excerpt(&long).chars().count(), 201);
     }
 }

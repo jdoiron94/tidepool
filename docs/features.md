@@ -42,7 +42,8 @@ See [ADR-0006](adr/0006-upload-fallback-chain.md).
 - Prioritized list of providers; if one fails, the next is tried
 - Per-provider timeout and retry count
 - Uploaded URL copied to the clipboard
-- Launch providers: custom HTTP uploader (with ShareX `.sxcu` import), S3-compatible storage, Imgur
+- Launch providers: custom HTTP uploader (with ShareX `.sxcu` import), S3-compatible storage
+- Imgur through the custom HTTP uploader, for users who already have a client ID (Imgur no longer registers API apps)
 - Planned after launch: Catbox, SFTP
 - Credentials stored in the system keyring, never in the config file
 - Deletion links saved so uploads can be removed later

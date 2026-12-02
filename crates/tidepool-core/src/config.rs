@@ -9,13 +9,22 @@
 //! type = "http"
 //! request_url = "https://example.com/upload"
 //! url = "{json:data.link}"
+//!
+//! [[uploaders]]
+//! name = "My bucket"
+//! type = "s3"
+//! endpoint = "https://s3.eu-west-1.amazonaws.com"
+//! region = "eu-west-1"
+//! bucket = "screenshots"
+//! access_key_id = "{secret:aws-key-id}"
+//! secret_access_key = "{secret:aws-secret}"
 //! ```
 
 use std::{collections::HashSet, path::Path, path::PathBuf, time::Duration};
 
 use serde::Deserialize;
 
-use crate::upload::{Chain, ChainEntry, HttpConfig, HttpUploader, Uploader};
+use crate::upload::{Chain, ChainEntry, HttpConfig, HttpUploader, S3Config, S3Uploader, Uploader};
 
 /// The config format this build reads.
 pub const VERSION: u32 = 1;
@@ -172,9 +181,15 @@ fn parse_uploader(mut table: toml::Table, position: usize) -> Result<UploaderCon
                 .map_err(|err: toml::de::Error| problem(err.message().to_owned()))?;
             Uploader::Http(HttpUploader::new(&config).map_err(|err| problem(err.to_string()))?)
         }
+        "s3" => {
+            let config: S3Config = table
+                .try_into()
+                .map_err(|err: toml::de::Error| problem(err.message().to_owned()))?;
+            Uploader::S3(S3Uploader::new(&config).map_err(|err| problem(err.to_string()))?)
+        }
         other => {
             return Err(problem(format!(
-                "`{other}` isn't an uploader type; use `http`"
+                "`{other}` isn't an uploader type; use `http` or `s3`"
             )));
         }
     };
