@@ -1,0 +1,87 @@
+using Gtk 4.0;
+using Adw 1;
+
+translation-domain "tidepool";
+
+template $TidepoolHistoryRow: Gtk.Box {
+  spacing: 12;
+
+  // Clamped both ways so every thumbnail takes the same space, whatever the capture's shape.
+  Adw.Clamp {
+    maximum-size: 160;
+    tightening-threshold: 160;
+    valign: center;
+
+    child: Adw.Clamp {
+      orientation: vertical;
+      maximum-size: 100;
+      tightening-threshold: 100;
+
+      child: Gtk.Picture thumbnail {
+        width-request: 160;
+        height-request: 100;
+        content-fit: cover;
+        can-shrink: true;
+        overflow: hidden;
+
+        styles [
+          "thumbnail",
+        ]
+      };
+    };
+  }
+
+  Gtk.Box {
+    orientation: vertical;
+    valign: center;
+    hexpand: true;
+    spacing: 3;
+
+    Gtk.Label title {
+      xalign: 0;
+      ellipsize: end;
+
+      styles [
+        "heading",
+      ]
+    }
+
+    Gtk.Label details {
+      xalign: 0;
+      ellipsize: end;
+
+      styles [
+        "dim-label",
+        "caption",
+      ]
+    }
+
+    Gtk.Label status {
+      xalign: 0;
+      ellipsize: end;
+
+      styles [
+        "caption",
+      ]
+    }
+  }
+
+  Gtk.Button copy_button {
+    icon-name: "edit-copy-symbolic";
+    valign: center;
+
+    styles [
+      "flat",
+    ]
+  }
+
+  Gtk.MenuButton menu_button {
+    icon-name: "view-more-symbolic";
+    tooltip-text: _("More");
+    valign: center;
+
+    styles [
+      "flat",
+    ]
+  }
+}

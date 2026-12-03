@@ -11,7 +11,7 @@ use reqwest::{
 use serde::Deserialize;
 
 use super::{
-    Image, UploadError, Uploaded, excerpt, read_body,
+    Deletion, Image, UploadError, Uploaded, excerpt, read_body,
     template::{RequestContext, ResponseContext, Template, TemplateError, Use},
 };
 use crate::secrets::Secrets;
@@ -250,16 +250,17 @@ impl HttpUploader {
 
         let link = self.url.render_response(&response)?;
         let link = link.trim();
-        let deletion_url = self.deletion_url.as_ref().and_then(|template| {
+        let deletion = self.deletion_url.as_ref().and_then(|template| {
             template
                 .render_response(&response)
                 .inspect_err(|err| tracing::debug!(%err, "no deletion link in the response"))
                 .ok()
                 .and_then(|link| web_link(&link))
+                .map(Deletion::Link)
         });
         Ok(Uploaded {
             url: web_link(link).ok_or_else(|| UploadError::NoLink(excerpt(link)))?,
-            deletion_url,
+            deletion,
         })
     }
 }

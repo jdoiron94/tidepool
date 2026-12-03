@@ -3,6 +3,8 @@ mod cli;
 mod clipboard;
 mod config_file;
 mod flash;
+mod history;
+mod history_row;
 mod notify;
 mod preferences;
 mod runtime;

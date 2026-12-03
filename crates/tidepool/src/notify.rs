@@ -41,7 +41,7 @@ pub fn install_actions(app: &adw::Application) {
         let hold = app.hold();
         glib::spawn_future_local(async move {
             let _hold = hold;
-            let result = capture::retry_upload(&app, &path).await;
+            let result = capture::upload_saved(&app, &path, None, true).await;
             if let Err(err) = &result {
                 tracing::warn!("could not retry the upload: {err:#}");
             }

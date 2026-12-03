@@ -46,7 +46,7 @@ See [ADR-0006](adr/0006-upload-fallback-chain.md).
 - Imgur through the custom HTTP uploader, for users who already have a client ID (Imgur no longer registers API apps)
 - Planned after launch: Catbox, SFTP
 - Credentials stored in the system keyring, never in the config file
-- Deletion links saved so uploads can be removed later
+- Deletion links saved so uploads can be removed later, and S3 uploads deleted from the history
 
 ### Hotkeys and workflows
 
@@ -67,7 +67,7 @@ See [ADR-0011](adr/0011-settings-window-edits-config-file.md).
 
 ### History and integration
 
-- History window: thumbnails, copy again, open, upload again, delete the remote copy
+- History window: thumbnails, copy again, open, upload again, delete the remote copy ([ADR-0013](adr/0013-capture-history.md))
 - Desktop notifications with actions (Copy URL, Open, Delete)
 - Tray icon
 - CLI and D-Bus interface for scripting ([ADR-0002](adr/0002-resident-service-cli-dbus.md))

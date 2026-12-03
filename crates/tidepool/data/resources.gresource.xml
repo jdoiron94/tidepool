@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <gresources>
   <gresource prefix="/io/github/jdoiron94/Tidepool">
+    <file compressed="true">history-row.ui</file>
     <file compressed="true">preferences.ui</file>
     <file compressed="true">window.ui</file>
+    <file compressed="true">style.css</file>
   </gresource>
 </gresources>

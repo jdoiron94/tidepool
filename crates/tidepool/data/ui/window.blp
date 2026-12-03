@@ -5,25 +5,84 @@ translation-domain "tidepool";
 
 template $TidepoolWindow: Adw.ApplicationWindow {
   title: _("Tidepool");
-  default-width: 640;
-  default-height: 480;
+  default-width: 720;
+  default-height: 600;
+  width-request: 360;
+  height-request: 294;
 
-  content: Adw.ToolbarView {
-    [top]
-    Adw.HeaderBar {
-      [end]
-      Gtk.MenuButton {
-        primary: true;
-        icon-name: "open-menu-symbolic";
-        tooltip-text: _("Main Menu");
-        menu-model: main_menu;
+  content: Adw.ToastOverlay toast_overlay {
+    child: Adw.ToolbarView {
+      [top]
+      Adw.HeaderBar {
+        title-widget: Adw.WindowTitle {
+          title: _("History");
+        };
+
+        [end]
+        Gtk.MenuButton {
+          primary: true;
+          icon-name: "open-menu-symbolic";
+          tooltip-text: _("Main Menu");
+          menu-model: main_menu;
+        }
       }
-    }
 
-    content: Adw.StatusPage {
-      icon-name: "camera-photo-symbolic";
-      title: _("Tidepool");
-      description: _("Screenshots for Wayland");
+      content: Gtk.Stack stack {
+        transition-type: crossfade;
+
+        Gtk.StackPage {
+          name: "loading";
+
+          child: Adw.Spinner {
+            halign: center;
+            valign: center;
+            width-request: 32;
+            height-request: 32;
+          };
+        }
+
+        Gtk.StackPage {
+          name: "empty";
+
+          child: Adw.StatusPage {
+            icon-name: "camera-photo-symbolic";
+            title: _("No Screenshots Yet");
+            description: _("Screenshots appear here once they're taken, along with the links to their uploads");
+          };
+        }
+
+        Gtk.StackPage {
+          name: "history";
+
+          child: Gtk.ScrolledWindow {
+            hscrollbar-policy: never;
+
+            child: Adw.ClampScrollable {
+              maximum-size: 800;
+
+              child: Gtk.ListView list_view {
+                styles [
+                  "rich-list",
+                ]
+
+                show-separators: true;
+                accessibility {
+                  label: _("History");
+                }
+              };
+            };
+          };
+        }
+
+        Gtk.StackPage {
+          name: "error";
+
+          child: Adw.StatusPage error_page {
+            icon-name: "dialog-warning-symbolic";
+            title: _("The History Can't Be Opened");
+          };
+        }
+      };
     };
   };
 }
@@ -33,6 +92,13 @@ menu main_menu {
     item {
       label: _("_Preferences");
       action: "app.preferences";
+    }
+  }
+
+  section {
+    item {
+      label: _("_Clear History…");
+      action: "win.clear-history";
     }
   }
 }

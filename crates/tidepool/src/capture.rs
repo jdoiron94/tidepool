@@ -2,8 +2,9 @@
 //! window, then save it and copy it to the clipboard, or upload it and copy the link.
 //!
 //! Captures are named and saved as Preferences say. The clipboard always gets a PNG, whatever
-//! format the capture is saved in (ADR-0012). Until workflows exist (ADR-0003), uploading is
-//! chosen with `--upload`.
+//! format the capture is saved in (ADR-0012). Each capture is added to the history, and its
+//! upload recorded there (ADR-0013). Until workflows exist (ADR-0003), uploading is chosen with
+//! `--upload`.
 
 use std::{
     path::{Path, PathBuf},
@@ -20,14 +21,14 @@ use tidepool_capture::{
 use tidepool_core::{
     file_name::{FileNameTemplate, LocalTime, NameContext},
     output::{self, ImageFormat},
-    upload::Success,
+    upload::{Deletion, Success},
 };
 use tokio::sync::oneshot;
 
 use crate::{
     clipboard::{Clipboard, Offer},
     flash::Flash,
-    glib_text, notify,
+    glib_text, history, notify,
     runtime::runtime,
     selector::{self, CaptureOn},
     upload,
@@ -81,6 +82,16 @@ pub struct Options {
 struct Encoded {
     bytes: Arc<Vec<u8>>,
     format: ImageFormat,
+}
+
+/// A saved capture, to upload.
+struct Saved {
+    encoded: Encoded,
+    path: PathBuf,
+    /// The captured image, if it's still at hand, to copy if the upload fails.
+    image: Option<Arc<RgbaImage>>,
+    /// The capture in the history.
+    entry: Option<i64>,
 }
 
 /// How a capture ended. Wherever a capture was taken, it was saved at `path`, and `not_copied`
@@ -172,13 +183,18 @@ pub async fn capture(
         }
     };
 
+    let taken = glib::DateTime::now_local()?;
     let stem = options.file_name.render(&NameContext {
-        time: now()?,
+        time: local_time(&taken),
         mode: mode.name(),
         width: image.width(),
         height: image.height(),
     });
     let image = Arc::new(image);
+    let thumbnailing = runtime().spawn_blocking({
+        let image = image.clone();
+        move || output::thumbnail(&image)
+    });
     // The clipboard's PNG is encoded alongside the saved image, unless that is a PNG.
     let (format, quality) = (options.format, options.quality);
     let encoding = runtime().spawn_blocking({
@@ -201,56 +217,123 @@ pub async fn capture(
     };
     let path = save(&encoded, options.save_folder, stem).await?;
     tracing::info!(path = %path.display(), "saved the capture");
+    let thumbnail = async { anyhow::Ok(thumbnailing.await??) }
+        .await
+        .inspect_err(|err| tracing::warn!("could not make a thumbnail for the history: {err:#}"))
+        .ok();
+    let entry = history::add(history::Captured {
+        taken_at: taken.to_unix(),
+        mode: mode.name(),
+        width: image.width(),
+        height: image.height(),
+        path: path.clone(),
+        thumbnail,
+    })
+    .await;
     if !options.upload {
         return Ok(Outcome::Saved { path, not_copied });
     }
 
-    Ok(upload_and_copy(app, &clipboard, encoded, path, Some(image)).await)
+    let saved = Saved {
+        encoded,
+        path,
+        image: Some(image),
+        entry,
+    };
+    Ok(upload_and_copy(app, &clipboard, saved, true).await)
 }
 
 /// The local time now, for a capture's name.
 pub fn now() -> anyhow::Result<LocalTime> {
-    let now = glib::DateTime::now_local()?;
-    let field = |value: i32| u32::try_from(value).unwrap_or_default();
-    Ok(LocalTime {
-        year: now.year(),
-        month: field(now.month()),
-        day: field(now.day_of_month()),
-        hour: field(now.hour()),
-        minute: field(now.minute()),
-        second: field(now.second()),
-    })
+    Ok(local_time(&glib::DateTime::now_local()?))
 }
 
-/// Uploads a capture saved at `path` again, after an upload failed.
-pub async fn retry_upload(app: &adw::Application, path: &Path) -> anyhow::Result<Outcome> {
+fn local_time(time: &glib::DateTime) -> LocalTime {
+    let field = |value: i32| u32::try_from(value).unwrap_or_default();
+    LocalTime {
+        year: time.year(),
+        month: field(time.month()),
+        day: field(time.day_of_month()),
+        hour: field(time.hour()),
+        minute: field(time.minute()),
+        second: field(time.second()),
+    }
+}
+
+/// Uploads a capture saved at `path` again and copies its link. `entry` is the capture in the
+/// history, or `None` for the newest one saved at `path`. If the upload fails and
+/// `copy_image_on_failure`, the image is copied instead.
+pub async fn upload_saved(
+    app: &adw::Application,
+    path: &Path,
+    entry: Option<i64>,
+    copy_image_on_failure: bool,
+) -> anyhow::Result<Outcome> {
     // Connected before any Tidepool window opens, so it sees the keyboard focus arrive.
     let clipboard = clipboard();
     let bytes = read_saved(path).await?;
-    let encoded = Encoded {
-        format: ImageFormat::of(&bytes).unwrap_or_default(),
-        bytes,
+    let entry = match entry {
+        Some(entry) => Some(entry),
+        None => history::latest_at(path).await,
     };
-    Ok(upload_and_copy(app, &clipboard, encoded, path.to_owned(), None).await)
+    let saved = Saved {
+        encoded: Encoded {
+            format: ImageFormat::of(&bytes).unwrap_or_default(),
+            bytes,
+        },
+        path: path.to_owned(),
+        image: None,
+        entry,
+    };
+    Ok(upload_and_copy(app, &clipboard, saved, copy_image_on_failure).await)
 }
 
 /// Copies a capture saved at `path`, after copying it the first time failed.
 pub async fn copy_image(app: &adw::Application, path: &Path) -> Result<(), String> {
     let clipboard = clipboard();
-    let png = async {
-        let bytes = read_saved(path).await?;
-        anyhow::Ok(Arc::new(
-            runtime()
-                .spawn_blocking(move || output::png_of(&bytes))
-                .await??,
-        ))
-    }
-    .await
-    .map_err(|err| format!("{err:#}"))?;
+    let png = saved_png(path).await.map_err(|err| format!("{err:#}"))?;
     match provide(copy_through_flash(app, &clipboard).await, &png, app) {
         None => Ok(()),
         Some(reason) => Err(reason),
     }
+}
+
+/// The capture saved at `path`, as a PNG to copy.
+pub async fn saved_png(path: &Path) -> anyhow::Result<Arc<Vec<u8>>> {
+    let bytes = read_saved(path).await?;
+    Ok(Arc::new(
+        runtime()
+            .spawn_blocking(move || output::png_of(&bytes))
+            .await??,
+    ))
+}
+
+/// Copies a PNG from a Tidepool window, which can copy straight away while it has focus. If it
+/// doesn't, such as just after a menu closed, a flash window copies instead.
+pub async fn copy_png_from_window(
+    app: &adw::Application,
+    png: &Arc<Vec<u8>>,
+) -> Result<(), String> {
+    let clipboard = clipboard();
+    let copied = match copy(&clipboard) {
+        Ok(offer) => Ok(offer),
+        Err(_) => copy_through_flash(app, &clipboard).await,
+    };
+    match provide(copied, png, app) {
+        None => Ok(()),
+        Some(reason) => Err(reason),
+    }
+}
+
+/// Copies `text` from a Tidepool window, as [`copy_png_from_window`] copies an image.
+pub async fn copy_text_from_window(app: &adw::Application, text: &str) -> Result<(), String> {
+    let clipboard = clipboard();
+    if let Ok(connected) = &clipboard
+        && connected.copy_text(text, app.hold())
+    {
+        return Ok(());
+    }
+    copy_text_through_flash(app, &clipboard, text).await
 }
 
 async fn read_saved(path: &Path) -> anyhow::Result<Arc<Vec<u8>>> {
@@ -289,20 +372,31 @@ fn clipboard() -> Result<Clipboard, String> {
     Clipboard::get().map_err(|err| format!("the clipboard is unavailable: {err:#}"))
 }
 
-/// Uploads the capture saved at `path` and copies the link or, if every upload fails, the image.
-/// The image is copied as a PNG, made from `image` if it's given.
+/// Uploads a saved capture, records how it went in the history, and copies the link or, if every
+/// upload fails and `copy_image_on_failure`, the image. The image is copied as a PNG, made from
+/// the captured image if that's at hand.
 async fn upload_and_copy(
     app: &adw::Application,
     clipboard: &Result<Clipboard, String>,
-    encoded: Encoded,
-    path: PathBuf,
-    image: Option<Arc<RgbaImage>>,
+    saved: Saved,
+    copy_image_on_failure: bool,
 ) -> Outcome {
+    let Saved {
+        encoded,
+        path,
+        image,
+        entry,
+    } = saved;
     let file_name = path.file_name().map_or_else(
         || format!("capture.{}", encoded.format.extension()),
         |name| name.to_string_lossy().into_owned(),
     );
-    let uploaded = upload::upload(encoded.bytes.clone(), file_name, encoded.format.mime()).await;
+    let uploaded = upload::upload(encoded.bytes.clone(), file_name, encoded.format.mime())
+        .await
+        .map_err(|err| format!("{err:#}"));
+    if let Some(entry) = entry {
+        history::record_upload(entry, uploaded.as_ref().map_err(String::as_str)).await;
+    }
     match uploaded {
         Ok(success) => {
             let not_copied = copy_text_through_flash(app, clipboard, &success.uploaded.url)
@@ -314,16 +408,21 @@ async fn upload_and_copy(
                 not_copied,
             }
         }
-        Err(err) => {
-            // The capture still ends up on the clipboard, as an image.
-            let copied = copy_through_flash(app, clipboard).await;
+        Err(error) if !copy_image_on_failure => Outcome::UploadFailed {
+            path,
+            error,
+            not_copied: Some("the upload failed".to_owned()),
+        },
+        Err(error) => {
+            // The capture still ends up on the clipboard, as an image. The PNG is made before
+            // the clipboard is claimed, so a paste never waits for one that can't be made.
             let not_copied = match png_to_copy(&encoded, image).await {
-                Ok(png) => provide(copied, &png, app),
+                Ok(png) => provide(copy_through_flash(app, clipboard).await, &png, app),
                 Err(err) => Some(format!("{err:#}")),
             };
             Outcome::UploadFailed {
                 path,
-                error: format!("{err:#}"),
+                error,
                 not_copied,
             }
         }
@@ -511,8 +610,13 @@ pub fn run_for_command_line(
                 // Only the link goes to standard output, so scripts can use it directly.
                 cmdline.print_literal(&format!("{}\n", success.uploaded.url));
                 tracing::info!(uploader = success.uploader, path = %path.display(), "uploaded");
-                if let Some(deletion) = &success.uploaded.deletion_url {
-                    cmdline.printerr_literal(&format!("tidepool: delete it with {deletion}\n"));
+                match &success.uploaded.deletion {
+                    Some(Deletion::Link(link)) => {
+                        cmdline.printerr_literal(&format!("tidepool: delete it with {link}\n"));
+                    }
+                    Some(Deletion::Object { .. }) => cmdline
+                        .printerr_literal("tidepool: delete it from Tidepool's history window\n"),
+                    None => {}
                 }
                 not_copied(reason);
                 0

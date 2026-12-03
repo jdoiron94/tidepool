@@ -2,7 +2,7 @@
 
 A screenshot utility for Wayland desktops. Capture a region, a window or a whole screen, then save it, upload it to your preferred image hosts, or both, with the image or link copied to your clipboard.
 
-> **Status:** early development. Region, window, monitor and whole-desktop capture work on GNOME through the desktop portal: each capture is saved to `~/Pictures/Tidepool` as PNG, JPEG or WebP, named from a template, and copied to the clipboard, or uploaded and its link copied, through a custom HTTP uploader or to S3-compatible storage. A notification shows how each capture went, and a Preferences window sets the save folder, file name, format, notifications, region confirmation and the uploader list. History and hotkeys aren't built yet.
+> **Status:** early development. Region, window, monitor and whole-desktop capture work on GNOME through the desktop portal: each capture is saved to `~/Pictures/Tidepool` as PNG, JPEG or WebP, named from a template, and copied to the clipboard, or uploaded and its link copied, through a custom HTTP uploader or to S3-compatible storage. A notification shows how each capture went, the main window keeps a history of captures and their links, and a Preferences window sets the save folder, file name, format, notifications, region confirmation and the uploader list. Hotkeys aren't built yet.
 
 ## Planned features
 
@@ -87,6 +87,14 @@ A notification shows each finished capture. Click it to open the image, or the l
 If the image couldn't be copied, a Copy Image button copies it.
 
 The buttons still work after Tidepool has exited: clicking one starts it again. Notifications can be turned off in Preferences. Add `--no-notify` to a capture to skip its notification, or `--notify` to show one whatever Preferences say. On GNOME, notifications only appear once Tidepool is installed with its launcher; see [Installing](#installing).
+
+### History
+
+Run `tidepool` with no command to open the history: every capture, newest first, with a thumbnail and its link if it was uploaded. Each capture's copy button copies its link, or the image if it has no link. Its menu can also open the image or the link, show the file, upload it, delete its upload and remove it from the history. Clear History in the main menu removes every capture. Removing captures from the history leaves their files and uploads alone.
+
+How an upload is deleted depends on its uploader. An S3 upload is deleted with the uploader's credentials, after Tidepool asks. An HTTP host's deletion link, if the upload's response gave one, opens in your browser. An upload has to be deleted before the capture can be uploaded again, so Tidepool never loses track of one.
+
+The history is kept in `~/.local/share/tidepool/history.sqlite`. See [ADR-0013](docs/adr/0013-capture-history.md).
 
 ### Every mode
 

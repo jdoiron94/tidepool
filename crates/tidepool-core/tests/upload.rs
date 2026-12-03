@@ -6,7 +6,7 @@ use std::{sync::Arc, time::Duration};
 use tidepool_core::{
     config::Config,
     secrets::Secrets,
-    upload::{Chain, Image, UploadError, Uploaded, template::RenderError},
+    upload::{Chain, Deletion, Image, UploadError, Uploaded, template::RenderError},
 };
 use wiremock::{
     Mock, MockServer, Request, ResponseTemplate,
@@ -79,7 +79,7 @@ async fn multipart_upload_reads_links_from_json() {
         success.uploaded,
         Uploaded {
             url: "https://i.example/abc.png".to_owned(),
-            deletion_url: Some("https://i.example/delete/xyz".to_owned()),
+            deletion: Some(Deletion::Link("https://i.example/delete/xyz".to_owned())),
         }
     );
 }
@@ -112,7 +112,7 @@ async fn binary_upload_reads_a_plain_text_link() {
         .await
         .unwrap();
     assert_eq!(success.uploaded.url, "https://x.example/shot.png");
-    assert_eq!(success.uploaded.deletion_url, None);
+    assert_eq!(success.uploaded.deletion, None);
 }
 
 #[tokio::test]
@@ -399,8 +399,118 @@ async fn s3_upload_puts_a_signed_object() {
         success.uploaded,
         Uploaded {
             url: "https://img.example.com/dir/shot.png".to_owned(),
-            deletion_url: None,
+            deletion: Some(Deletion::Object {
+                key: "dir/shot.png".to_owned(),
+                address: format!("{}/shots/dir/shot.png", server.uri()),
+            }),
         }
+    );
+}
+
+/// A config with one S3 uploader, for the bucket `bucket` on `server`.
+fn s3_uploader(server: &MockServer, bucket: &str) -> Config {
+    Config::parse(&format!(
+        r#"
+        version = 1
+        [[uploaders]]
+        name = "bucket"
+        type = "s3"
+        endpoint = "{}"
+        bucket = "{bucket}"
+        path_style = true
+        access_key_id = "AKID"
+        secret_access_key = "{{secret:token}}"
+        "#,
+        server.uri()
+    ))
+    .unwrap()
+}
+
+#[tokio::test]
+async fn s3_uploads_can_be_deleted() {
+    let server = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .and(path("/shots/dir/shot.png"))
+        .and(query_param("X-Amz-Algorithm", "AWS4-HMAC-SHA256"))
+        .and(|request: &Request| !request.url.as_str().contains("s3cret"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let config = s3_uploader(&server, "shots");
+    let deletion = Deletion::Object {
+        key: "dir/shot.png".to_owned(),
+        address: format!("{}/shots/dir/shot.png", server.uri()),
+    };
+    config.uploaders[0]
+        .uploader
+        .delete(
+            &reqwest::Client::new(),
+            &deletion,
+            &secrets(),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn s3_deletes_refuse_an_uploader_that_moved_buckets() {
+    let server = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    // The upload was made to the `shots` bucket; the uploader now uses `other`.
+    let config = s3_uploader(&server, "other");
+    let deletion = Deletion::Object {
+        key: "shot.png".to_owned(),
+        address: format!("{}/shots/shot.png", server.uri()),
+    };
+    let err = config.uploaders[0]
+        .uploader
+        .delete(
+            &reqwest::Client::new(),
+            &deletion,
+            &secrets(),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("moved to another bucket"), "{err}");
+}
+
+#[tokio::test]
+async fn s3_delete_errors_report_the_code_and_message() {
+    let server = MockServer::start().await;
+    Mock::given(method("DELETE"))
+        .respond_with(ResponseTemplate::new(403).set_body_string(
+            "<Error><Code>AccessDenied</Code><Message>Access Denied</Message></Error>",
+        ))
+        .mount(&server)
+        .await;
+
+    let config = s3_uploader(&server, "shots");
+    let deletion = Deletion::Object {
+        key: "shot.png".to_owned(),
+        address: format!("{}/shots/shot.png", server.uri()),
+    };
+    let err = config.uploaders[0]
+        .uploader
+        .delete(
+            &reqwest::Client::new(),
+            &deletion,
+            &secrets(),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "the server answered 403 Forbidden: AccessDenied: Access Denied"
     );
 }
 

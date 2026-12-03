@@ -21,6 +21,11 @@ const WEBP_MAX_SIDE: u32 = 16_383;
 /// The quality JPEG and WebP captures are saved at unless the config says otherwise.
 pub const DEFAULT_QUALITY: u8 = 90;
 
+/// The largest a thumbnail is: twice the size the history shows it at, so it's sharp on
+/// high-resolution screens too.
+pub const THUMBNAIL_SIZE: (u32, u32) = (320, 200);
+const THUMBNAIL_QUALITY: u8 = 80;
+
 /// A format captures can be saved in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -163,8 +168,45 @@ pub fn png_of(encoded: &[u8]) -> Result<Vec<u8>, SaveError> {
     if ImageFormat::of(encoded) == Some(ImageFormat::Png) {
         return Ok(encoded.to_vec());
     }
-    let image = image::load_from_memory(encoded).map_err(SaveError::Decode)?;
-    encode_png(&image.into_rgba8())
+    encode_png(&decode(encoded)?)
+}
+
+/// Decodes an image in any format Tidepool saves.
+pub fn decode(encoded: &[u8]) -> Result<RgbaImage, SaveError> {
+    Ok(image::load_from_memory(encoded)
+        .map_err(SaveError::Decode)?
+        .into_rgba8())
+}
+
+/// A small copy of `image` for the history: a lossy WebP that fits in [`THUMBNAIL_SIZE`]. An
+/// image that already fits keeps its size.
+pub fn thumbnail(image: &RgbaImage) -> Result<Vec<u8>, SaveError> {
+    let (width, height) = fit(image.dimensions(), THUMBNAIL_SIZE);
+    let encoded = if (width, height) == image.dimensions() {
+        encode(image, ImageFormat::Webp, THUMBNAIL_QUALITY)?
+    } else {
+        let small = image::imageops::thumbnail(image, width, height);
+        encode(&small, ImageFormat::Webp, THUMBNAIL_QUALITY)?
+    };
+    Ok(encoded.0)
+}
+
+/// The size `(width, height)` scaled down, keeping its shape, to fit in `bounds`.
+fn fit((width, height): (u32, u32), bounds: (u32, u32)) -> (u32, u32) {
+    if width <= bounds.0 && height <= bounds.1 {
+        return (width, height);
+    }
+    let scaled = |side: u32, numerator: u32, denominator: u32| {
+        let side = (u64::from(side) * u64::from(numerator) + u64::from(denominator) / 2)
+            / u64::from(denominator);
+        u32::try_from(side).unwrap_or(u32::MAX).max(1)
+    };
+    // Compare the shapes without dividing: is the image wider than the bounds?
+    if u64::from(width) * u64::from(bounds.1) > u64::from(height) * u64::from(bounds.0) {
+        (bounds.0, scaled(height, bounds.0, width))
+    } else {
+        (scaled(width, bounds.1, height), bounds.1)
+    }
 }
 
 fn encode_error(format: ImageFormat, err: impl std::fmt::Display) -> SaveError {
@@ -237,6 +279,20 @@ mod tests {
 
     fn sample_png() -> Vec<u8> {
         encode_png(&sample_image()).unwrap()
+    }
+
+    #[test]
+    fn thumbnails_fit_in_their_bounds_and_keep_their_shape() {
+        assert_eq!(fit((3840, 2160), (320, 200)), (320, 180));
+        assert_eq!(fit((1000, 4000), (320, 200)), (50, 200));
+        assert_eq!(fit((320, 200), (320, 200)), (320, 200));
+        assert_eq!(fit((100, 50), (320, 200)), (100, 50));
+        assert_eq!(fit((100_000, 2), (320, 200)), (320, 1));
+
+        let image = RgbaImage::from_pixel(1920, 1080, Rgba([10, 120, 200, 255]));
+        let thumbnail = thumbnail(&image).unwrap();
+        assert_eq!(ImageFormat::of(&thumbnail), Some(ImageFormat::Webp));
+        assert_eq!(decode(&thumbnail).unwrap().dimensions(), (320, 180));
     }
 
     #[test]

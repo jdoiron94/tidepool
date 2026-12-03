@@ -18,3 +18,4 @@ A record's status is Proposed, Accepted or Superseded. Accepted records are not 
 | [0010](0010-own-wayland-clipboard-source.md) | Set the clipboard through Tidepool's own Wayland data source | Accepted |
 | [0011](0011-settings-window-edits-config-file.md) | The settings window edits the config file in place | Accepted |
 | [0012](0012-file-name-templates-and-formats.md) | Captures are named from a template and saved as PNG, JPEG or WebP | Accepted |
+| [0013](0013-capture-history.md) | Captures are kept in a SQLite history, shown in the main window | Accepted |

@@ -26,8 +26,18 @@ pub struct Image {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Uploaded {
     pub url: String,
-    /// A link that deletes the upload, if the host gave one.
-    pub deletion_url: Option<String>,
+    /// How to delete the upload, if it can be.
+    pub deletion: Option<Deletion>,
+}
+
+/// How an upload can be deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Deletion {
+    /// A page the host gave that deletes the upload, opened in a browser.
+    Link(String),
+    /// An object in an S3 bucket, which the uploader that put it there deletes. `address` is the
+    /// object's own URL, so a delete can check the uploader still points at the same bucket.
+    Object { key: String, address: String },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -147,6 +157,30 @@ impl Uploader {
         match self {
             Self::Http(uploader) => uploader.upload(client, image, secrets, timeout).await,
             Self::S3(uploader) => uploader.upload(client, image, secrets, timeout).await,
+        }
+    }
+
+    /// Deletes an upload this uploader made. Only an S3 object can be deleted this way; a host's
+    /// deletion link is opened in a browser instead.
+    pub async fn delete(
+        &self,
+        client: &Client,
+        deletion: &Deletion,
+        secrets: &Secrets,
+        timeout: Duration,
+    ) -> Result<(), UploadError> {
+        match (self, deletion) {
+            (Self::S3(uploader), Deletion::Object { key, address }) => {
+                uploader
+                    .delete(client, key, address, secrets, timeout)
+                    .await
+            }
+            (_, Deletion::Link(_)) => Err(UploadError::Config(
+                "this upload is deleted by opening its deletion link".to_owned(),
+            )),
+            (Self::Http(_), Deletion::Object { .. }) => Err(UploadError::Config(
+                "the uploader that made this upload isn't an S3 uploader any more".to_owned(),
+            )),
         }
     }
 }

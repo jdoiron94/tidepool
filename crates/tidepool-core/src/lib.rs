@@ -4,6 +4,7 @@
 
 pub mod config;
 pub mod file_name;
+pub mod history;
 pub mod output;
 pub mod secrets;
 pub mod sxcu;

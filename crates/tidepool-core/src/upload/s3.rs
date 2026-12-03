@@ -6,11 +6,14 @@
 use std::time::Duration;
 
 use reqwest::{Client, Url, header::CONTENT_TYPE};
-use rusty_s3::{Bucket, BucketError, Credentials, S3Action as _, UrlStyle, actions::PutObject};
+use rusty_s3::{
+    Bucket, BucketError, Credentials, S3Action as _, UrlStyle,
+    actions::{DeleteObject, PutObject},
+};
 use serde::Deserialize;
 
 use super::{
-    Image, UploadError, Uploaded, excerpt, read_body,
+    Deletion, Image, UploadError, Uploaded, excerpt, read_body,
     template::{RequestContext, Template, TemplateError, Use},
 };
 use crate::secrets::Secrets;
@@ -178,10 +181,7 @@ impl S3Uploader {
         if key.is_empty() {
             return Err(UploadError::Config("the key is empty".to_owned()));
         }
-        let credentials = Credentials::new(
-            self.access_key_id.render_request(&context)?,
-            self.secret_access_key.render_request(&context)?,
-        );
+        let credentials = self.credentials(&context)?;
 
         // Headers that are signed must be sent exactly as signed.
         let mut action = PutObject::new(&self.bucket, Some(&credentials), key);
@@ -209,8 +209,56 @@ impl S3Uploader {
         }
         Ok(Uploaded {
             url: self.link(key),
-            deletion_url: None,
+            deletion: Some(Deletion::Object {
+                key: key.to_owned(),
+                address: self.bucket.object_url(key).into(),
+            }),
         })
+    }
+
+    /// Deletes the object at `key`, which this uploader put at `address`. Refuses if the uploader
+    /// now puts objects somewhere else, where `key` could be a different object.
+    pub async fn delete(
+        &self,
+        client: &Client,
+        key: &str,
+        address: &str,
+        secrets: &Secrets,
+        timeout: Duration,
+    ) -> Result<(), UploadError> {
+        if self.bucket.object_url(key).as_str() != address {
+            return Err(UploadError::Config(
+                "the uploader has moved to another bucket or service since this upload, so it \
+                 can't delete it"
+                    .to_owned(),
+            ));
+        }
+        let file_name = key.rsplit('/').next().unwrap_or(key);
+        let credentials = self.credentials(&RequestContext { file_name, secrets })?;
+        let action = DeleteObject::new(&self.bucket, Some(&credentials), key);
+        let mut response = client
+            .delete(action.sign(SIGNATURE_LIFETIME))
+            .timeout(timeout)
+            .send()
+            .await
+            .map_err(UploadError::request)?;
+        let status = response.status();
+        // Deleting an object that's already gone succeeds.
+        if !status.is_success() {
+            let body = read_body(&mut response).await?;
+            return Err(UploadError::Status {
+                status,
+                detail: error_detail(&body),
+            });
+        }
+        Ok(())
+    }
+
+    fn credentials(&self, context: &RequestContext) -> Result<Credentials, UploadError> {
+        Ok(Credentials::new(
+            self.access_key_id.render_request(context)?,
+            self.secret_access_key.render_request(context)?,
+        ))
     }
 
     fn link(&self, key: &str) -> String {

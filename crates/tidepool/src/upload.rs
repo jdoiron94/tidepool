@@ -1,4 +1,5 @@
-//! Uploading captures with the uploaders set up in the config file (ADR-0006).
+//! Uploading captures with the uploaders set up in the config file (ADR-0006), and deleting
+//! uploads.
 
 use std::{sync::Arc, sync::OnceLock};
 
@@ -6,7 +7,7 @@ use anyhow::Context as _;
 use tidepool_core::{
     config::Config,
     secrets::{self, Secrets},
-    upload::{Image, Success},
+    upload::{Deletion, Image, Success},
 };
 
 use crate::{config_file, runtime::runtime};
@@ -42,6 +43,37 @@ pub async fn upload(
                 mime,
             };
             Ok(chain.upload(client()?, &image, &secrets).await?)
+        })
+        .await?
+}
+
+/// Deletes an upload made by the uploader called `uploader`, with its current settings and
+/// secrets.
+pub async fn delete(uploader: String, deletion: Deletion) -> anyhow::Result<()> {
+    let path = config_file::path();
+    runtime()
+        .spawn(async move {
+            let config = Config::load(&path)
+                .with_context(|| format!("the config at {} is invalid", path.display()))?;
+            let entry = config
+                .uploaders
+                .iter()
+                .find(|entry| entry.name == uploader)
+                .with_context(|| {
+                    format!(
+                        "the uploader “{uploader}” that made the upload isn't set up any more, so \
+                         its credentials aren't known"
+                    )
+                })?;
+            let secrets = secrets::lookup(entry.uploader.secret_names())
+                .await
+                .context("could not read the uploader's secrets")?;
+            entry
+                .uploader
+                .delete(client()?, &deletion, &secrets, entry.timeout)
+                .await
+                // Its own message only: the chain would repeat the cause.
+                .map_err(|err| anyhow::anyhow!("{uploader} couldn't delete the upload: {err}"))
         })
         .await?
 }

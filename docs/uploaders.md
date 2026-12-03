@@ -60,7 +60,7 @@ The custom HTTP uploader works with almost any host. Its settings use the same n
 | `arguments` | Extra fields in a multipart form. | none |
 | `file_form_name` | The form field the image goes in. | `file` |
 | `url` | Where the link is in the response. | `{response}` |
-| `deletion_url` | Where a link that deletes the upload is in the response. It's ignored unless it's an `http` or `https` link. | none |
+| `deletion_url` | Where a link that deletes the upload is in the response. It's ignored unless it's an `http` or `https` link. The history window opens it in your browser. | none |
 | `error_message` | What to show from a failed response. | the start of the response |
 
 The upload counts as successful when the server answers with a `2xx` status and `url` gives an `http` or `https` link.
@@ -98,7 +98,9 @@ The `s3` uploader puts the capture in a bucket on Amazon S3 or any storage with 
 | `path_style` | `true` puts the bucket in the path (`https://host/bucket/key`) instead of the host name (`https://bucket.host/key`). An endpoint that's an IP address always needs this, and MinIO and Garage usually do. | `false` |
 | `acl` | A canned ACL for the upload, such as `public-read`. Leave it out for buckets with ACLs turned off, as new AWS buckets have by default: they reject uploads that set one. | none |
 
-The link only works if the uploaded object can be read publicly, for example through a bucket policy, a public domain such as Cloudflare R2's, or `acl`. Deleting uploads from Tidepool isn't supported yet.
+The link only works if the uploaded object can be read publicly, for example through a bucket policy, a public domain such as Cloudflare R2's, or `acl`.
+
+Uploads can be deleted from the history window, which signs the request with the uploader's credentials, so they need permission to delete objects (`s3:DeleteObject` on AWS). Tidepool only deletes an upload with the uploader that made it, while it still points at the same bucket: after a change to `endpoint` or `bucket`, or renaming the uploader, earlier uploads have to be deleted another way.
 
 For Cloudflare R2, served from a custom domain:
 
