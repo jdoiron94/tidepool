@@ -6,6 +6,9 @@
 //!
 //! [general]
 //! save_folder = "~/Pictures/Screenshots"
+//! file_name = "Tidepool_{date}_{time}"
+//! format = "png"
+//! quality = 90
 //! notifications = true
 //! confirm_region = false
 //!
@@ -28,6 +31,11 @@
 use std::{collections::HashSet, path::Path, path::PathBuf, time::Duration};
 
 use serde::Deserialize;
+
+use crate::{
+    file_name::FileNameTemplate,
+    output::{DEFAULT_QUALITY, ImageFormat},
+};
 
 use crate::upload::{Chain, ChainEntry, HttpConfig, HttpUploader, S3Config, S3Uploader, Uploader};
 
@@ -52,6 +60,11 @@ pub struct General {
     /// Where captures are saved, as written: an absolute path, or one starting with `~/`. `None`
     /// is the default, a Tidepool folder in the user's Pictures folder.
     pub save_folder: Option<String>,
+    /// What captures are named, without the extension.
+    pub file_name: FileNameTemplate,
+    pub format: ImageFormat,
+    /// From 1 to 100, for the lossy formats.
+    pub quality: u8,
     /// Show a notification after each capture.
     pub notifications: bool,
     /// Region capture waits for Enter, so the selection can be adjusted first, rather than
@@ -63,6 +76,9 @@ impl Default for General {
     fn default() -> Self {
         Self {
             save_folder: None,
+            file_name: FileNameTemplate::default(),
+            format: ImageFormat::default(),
+            quality: DEFAULT_QUALITY,
             notifications: true,
             confirm_region: false,
         }
@@ -181,6 +197,9 @@ struct RawConfig {
 #[serde(deny_unknown_fields)]
 struct RawGeneral {
     save_folder: Option<String>,
+    file_name: Option<String>,
+    format: Option<ImageFormat>,
+    quality: Option<i64>,
     notifications: Option<bool>,
     confirm_region: Option<bool>,
 }
@@ -196,8 +215,25 @@ impl RawGeneral {
                 )));
             }
         }
+        let file_name = match &self.file_name {
+            Some(template) => FileNameTemplate::parse(template)
+                .map_err(|problem| ConfigError::General(format!("file_name: {problem}")))?,
+            None => defaults.file_name,
+        };
+        let quality = match self.quality {
+            Some(quality) => u8::try_from(quality)
+                .ok()
+                .filter(|quality| (1..=100).contains(quality))
+                .ok_or_else(|| {
+                    ConfigError::General(format!("quality must be from 1 to 100, not {quality}"))
+                })?,
+            None => defaults.quality,
+        };
         Ok(General {
             save_folder: self.save_folder,
+            file_name,
+            format: self.format.unwrap_or(defaults.format),
+            quality,
             notifications: self.notifications.unwrap_or(defaults.notifications),
             confirm_region: self.confirm_region.unwrap_or(defaults.confirm_region),
         })
@@ -366,6 +402,37 @@ mod tests {
         );
         let relative = folder("Shots").unwrap_err().to_string();
         assert!(relative.contains("absolute path"), "{relative}");
+    }
+
+    #[test]
+    fn captures_can_be_named_and_saved_in_other_formats() {
+        let config = Config::parse(
+            "version = 1\n[general]\nfile_name = \"{mode}_{random}\"\nformat = \"jpg\"\nquality = 75",
+        )
+        .unwrap();
+        assert_eq!(config.general.file_name.source(), "{mode}_{random}");
+        assert_eq!(config.general.format, ImageFormat::Jpeg);
+        assert_eq!(config.general.quality, 75);
+        let defaults = Config::parse("version = 1").unwrap().general;
+        assert_eq!(defaults.file_name.source(), crate::file_name::DEFAULT);
+        assert_eq!(defaults.format, ImageFormat::Png);
+        assert_eq!(defaults.quality, DEFAULT_QUALITY);
+    }
+
+    #[test]
+    fn bad_names_formats_and_qualities_are_reported() {
+        let general = |line: &str| error(&format!("version = 1\n[general]\n{line}"));
+        let name = general("file_name = \"{app}\"");
+        assert!(name.starts_with("[general]: file_name: `{app}`"), "{name}");
+        let format = general("format = \"gif\"");
+        assert!(format.contains("unknown variant `gif`"), "{format}");
+        for quality in ["0", "101", "-5", "1000"] {
+            let problem = general(&format!("quality = {quality}"));
+            assert!(
+                problem.contains(&format!("quality must be from 1 to 100, not {quality}")),
+                "{problem}"
+            );
+        }
     }
 
     #[test]

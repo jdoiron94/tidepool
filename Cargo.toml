@@ -22,12 +22,13 @@ clap = { version = "4.6", features = ["derive"] }
 gdk-wayland = { package = "gdk4-wayland", version = "0.11", features = ["v4_18", "wayland_crate"] }
 # Listed only to enable GLib 2.80 APIs (command-line output and `done()`) through gtk::gio.
 gio = { version = "0.22", features = ["v2_80"] }
+getrandom = "0.4"
 glib-build-tools = "0.22"
 glib-unix = "0.22"
 gtk = { package = "gtk4", version = "0.11", features = ["v4_18"] }
 pipewire = "0.10"
 rustix = { version = "1.1", features = ["fs", "termios"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 # Secret Service on the host, or the Secret portal inside Flatpak (ADR-0006).
 oo7 = { version = "0.7", default-features = false, features = ["tokio", "native_crypto"] }
 regex = "1"
@@ -46,5 +47,7 @@ tidepool-core = { path = "crates/tidepool-core" }
 toml = "1"
 toml_edit = "0.25"
 url = "2.5"
+# Lossy WebP, through libwebp built from source (ADR-0007).
+webp = { version = "0.3", default-features = false }
 wayland-client = "0.31"
 wiremock = "0.6"

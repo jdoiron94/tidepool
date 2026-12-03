@@ -19,10 +19,13 @@ use tidepool_core::{
         Config, ConfigError, UploaderConfig,
         edit::{ConfigEditor, Direction},
     },
+    file_name::{self, FileNameTemplate, NameContext},
+    output::ImageFormat,
     secrets,
 };
 
 use crate::{
+    capture,
     config_file::{self, Naming},
     glib_text,
     runtime::runtime,
@@ -47,6 +50,16 @@ mod imp {
         pub save_folder_row: TemplateChild<adw::ActionRow>,
         #[template_child]
         pub reset_folder_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub file_name_row: TemplateChild<adw::EntryRow>,
+        #[template_child]
+        pub reset_file_name_button: TemplateChild<gtk::Button>,
+        #[template_child]
+        pub placeholders_grid: TemplateChild<gtk::Grid>,
+        #[template_child]
+        pub format_row: TemplateChild<adw::ComboRow>,
+        #[template_child]
+        pub quality_row: TemplateChild<adw::SpinRow>,
         #[template_child]
         pub confirm_region_row: TemplateChild<adw::SwitchRow>,
         #[template_child]
@@ -95,6 +108,9 @@ mod imp {
             );
             klass.install_action("preferences.reset-save-folder", None, |dialog, _, _| {
                 dialog.edit(|editor| editor.set_save_folder(None));
+            });
+            klass.install_action("preferences.reset-file-name", None, |dialog, _, _| {
+                dialog.edit(|editor| editor.set_file_name(None));
             });
             klass.install_action_async("preferences.import", None, |dialog, _, _| async move {
                 dialog.import().await;
@@ -160,6 +176,7 @@ impl TidepoolPreferences {
             &config_file::path(),
             &glib::home_dir(),
         )));
+        self.setup_saving();
         imp.confirm_region_row.connect_active_notify(glib::clone!(
             #[weak(rename_to = dialog)]
             self,
@@ -182,6 +199,101 @@ impl TidepoolPreferences {
         ));
         self.watch();
         self.reload();
+    }
+
+    /// Connects the file name, format and quality rows. The file name is written when it's
+    /// applied, and only if it's valid; until then, the group says what's wrong with it or shows
+    /// what a capture would be called.
+    fn setup_saving(&self) {
+        let imp = self.imp();
+        for (row, (placeholder, meaning)) in (0..).zip(file_name::PLACEHOLDERS) {
+            let label = |text: &str| {
+                gtk::Label::builder()
+                    .label(text)
+                    .xalign(0.0)
+                    .selectable(true)
+                    .build()
+            };
+            let name = label(placeholder);
+            name.add_css_class("monospace");
+            imp.placeholders_grid.attach(&name, 0, row, 1, 1);
+            let meaning = label(meaning);
+            meaning.add_css_class("dim-label");
+            imp.placeholders_grid.attach(&meaning, 1, row, 1, 1);
+        }
+        imp.file_name_row.connect_changed(glib::clone!(
+            #[weak(rename_to = dialog)]
+            self,
+            move |_| dialog.show_file_name_example()
+        ));
+        imp.file_name_row.connect_apply(glib::clone!(
+            #[weak(rename_to = dialog)]
+            self,
+            move |row| {
+                let text = row.text();
+                if FileNameTemplate::parse(&text).is_err() {
+                    return dialog.show_file_name_example();
+                }
+                let template = (text != file_name::DEFAULT).then_some(text.as_str());
+                dialog.edit(|editor| editor.set_file_name(template));
+            }
+        ));
+        imp.format_row.connect_selected_notify(glib::clone!(
+            #[weak(rename_to = dialog)]
+            self,
+            move |row| {
+                let format = ImageFormat::ALL.get(row.selected() as usize).copied();
+                if let Some(format) = format.filter(|_| !dialog.imp().loading.get()) {
+                    dialog.edit(|editor| editor.set_format(format));
+                }
+            }
+        ));
+        imp.quality_row.connect_value_notify(glib::clone!(
+            #[weak(rename_to = dialog)]
+            self,
+            move |row| {
+                if !dialog.imp().loading.get() {
+                    let quality = row.value().round().clamp(1.0, 100.0) as u8;
+                    dialog.edit(|editor| editor.set_quality(quality));
+                }
+            }
+        ));
+    }
+
+    /// Shows what a capture would be called with the file name typed so far, or why it can't
+    /// be called that.
+    fn show_file_name_example(&self) {
+        let imp = self.imp();
+        let row = &*imp.file_name_row;
+        let format = ImageFormat::ALL
+            .get(imp.format_row.selected() as usize)
+            .copied()
+            .unwrap_or_default();
+        let description = match FileNameTemplate::parse(&row.text()) {
+            Ok(template) => {
+                row.remove_css_class("error");
+                let Ok(time) = capture::now() else {
+                    return;
+                };
+                let name = template.render(&NameContext {
+                    time,
+                    mode: "region",
+                    width: 1920,
+                    height: 1080,
+                });
+                format!("Captures are saved as {name}.{}", format.extension())
+            }
+            Err(problem) => {
+                row.add_css_class("error");
+                let mut problem = problem;
+                if let Some(first) = problem.get_mut(..1) {
+                    first.make_ascii_uppercase();
+                }
+                problem
+            }
+        };
+        imp.general_group
+            .set_description(Some(&glib_text(&description)));
     }
 
     /// Reloads when the file changes. The file that's watched is the one a symlink points to,
@@ -271,6 +383,26 @@ impl TidepoolPreferences {
         )));
         imp.reset_folder_button
             .set_visible(general.save_folder.is_some());
+        // Text being typed is kept unless the file's name changed, so a reload made for another
+        // setting doesn't throw it away.
+        let shown = imp
+            .config
+            .borrow()
+            .as_ref()
+            .map(|c| c.general.file_name.clone());
+        if shown.as_ref() != Some(&general.file_name) {
+            imp.file_name_row.set_text(general.file_name.source());
+        }
+        imp.reset_file_name_button
+            .set_visible(general.file_name.source() != file_name::DEFAULT);
+        let format = ImageFormat::ALL
+            .iter()
+            .position(|format| *format == general.format)
+            .unwrap_or_default();
+        imp.format_row.set_selected(format as u32);
+        imp.quality_row.set_value(f64::from(general.quality));
+        imp.quality_row.set_visible(general.format.is_lossy());
+        self.show_file_name_example();
         imp.confirm_region_row.set_active(general.confirm_region);
         imp.notifications_row.set_active(general.notifications);
         imp.loading.set(false);

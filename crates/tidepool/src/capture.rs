@@ -1,8 +1,9 @@
 //! Capture workflows: capture the desktop and keep the part the mode asks for, or capture a
-//! window, then save it as a PNG and copy it to the clipboard, or upload it and copy the link.
+//! window, then save it and copy it to the clipboard, or upload it and copy the link.
 //!
-//! Until workflows and settings exist (ADR-0003), every capture is saved to `~/Pictures/Tidepool`,
-//! and uploading is chosen with `--upload`.
+//! Captures are named and saved as Preferences say. The clipboard always gets a PNG, whatever
+//! format the capture is saved in (ADR-0012). Until workflows exist (ADR-0003), uploading is
+//! chosen with `--upload`.
 
 use std::{
     path::{Path, PathBuf},
@@ -16,7 +17,11 @@ use image::RgbaImage;
 use tidepool_capture::{
     CaptureBackend, CaptureError, DesktopImage, MonitorImage, MonitorLayout, PortalBackend, Rect,
 };
-use tidepool_core::upload::Success;
+use tidepool_core::{
+    file_name::{FileNameTemplate, LocalTime, NameContext},
+    output::{self, ImageFormat},
+    upload::Success,
+};
 use tokio::sync::oneshot;
 
 use crate::{
@@ -43,6 +48,18 @@ pub enum Mode {
     Window,
 }
 
+impl Mode {
+    /// What `{mode}` gives in a file name.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Region(_) => "region",
+            Self::Desktop => "desktop",
+            Self::Monitor => "monitor",
+            Self::Window => "window",
+        }
+    }
+}
+
 /// What to do with a capture.
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -52,6 +69,18 @@ pub struct Options {
     pub notify: bool,
     /// Where to save it.
     pub save_folder: PathBuf,
+    /// What to name it.
+    pub file_name: FileNameTemplate,
+    pub format: ImageFormat,
+    /// From 1 to 100, for the lossy formats.
+    pub quality: u8,
+}
+
+/// A capture encoded in the format it's saved in.
+#[derive(Debug, Clone)]
+struct Encoded {
+    bytes: Arc<Vec<u8>>,
+    format: ImageFormat,
 }
 
 /// How a capture ended. Wherever a capture was taken, it was saved at `path`, and `not_copied`
@@ -143,32 +172,81 @@ pub async fn capture(
         }
     };
 
-    let png = runtime()
-        .spawn_blocking(move || tidepool_core::output::encode_png(&image))
-        .await??;
-    let png = Arc::new(png);
-    let not_copied = copied.and_then(|copied| provide(copied, &png, app));
-    let path = save(png.clone(), options.save_folder).await?;
+    let stem = options.file_name.render(&NameContext {
+        time: now()?,
+        mode: mode.name(),
+        width: image.width(),
+        height: image.height(),
+    });
+    let image = Arc::new(image);
+    // The clipboard's PNG is encoded alongside the saved image, unless that is a PNG.
+    let (format, quality) = (options.format, options.quality);
+    let encoding = runtime().spawn_blocking({
+        let image = image.clone();
+        move || output::encode(&image, format, quality)
+    });
+    let png_to_copy = (copied.is_some() && format != ImageFormat::Png).then(|| {
+        let image = image.clone();
+        runtime().spawn_blocking(move || output::encode_png(&image))
+    });
+    let (bytes, format) = encoding.await??;
+    let encoded = Encoded {
+        bytes: Arc::new(bytes),
+        format,
+    };
+    let not_copied = match (copied, png_to_copy) {
+        (None, _) => None,
+        (Some(copied), Some(png)) => provide(copied, &Arc::new(png.await??), app),
+        (Some(copied), None) => provide(copied, &encoded.bytes, app),
+    };
+    let path = save(&encoded, options.save_folder, stem).await?;
     tracing::info!(path = %path.display(), "saved the capture");
     if !options.upload {
         return Ok(Outcome::Saved { path, not_copied });
     }
 
-    Ok(upload_and_copy(app, &clipboard, png, path).await)
+    Ok(upload_and_copy(app, &clipboard, encoded, path, Some(image)).await)
 }
 
-/// Uploads the PNG of a capture saved at `path` again, after an upload failed.
+/// The local time now, for a capture's name.
+pub fn now() -> anyhow::Result<LocalTime> {
+    let now = glib::DateTime::now_local()?;
+    let field = |value: i32| u32::try_from(value).unwrap_or_default();
+    Ok(LocalTime {
+        year: now.year(),
+        month: field(now.month()),
+        day: field(now.day_of_month()),
+        hour: field(now.hour()),
+        minute: field(now.minute()),
+        second: field(now.second()),
+    })
+}
+
+/// Uploads a capture saved at `path` again, after an upload failed.
 pub async fn retry_upload(app: &adw::Application, path: &Path) -> anyhow::Result<Outcome> {
     // Connected before any Tidepool window opens, so it sees the keyboard focus arrive.
     let clipboard = clipboard();
-    let png = read_saved(path).await?;
-    Ok(upload_and_copy(app, &clipboard, png, path.to_owned()).await)
+    let bytes = read_saved(path).await?;
+    let encoded = Encoded {
+        format: ImageFormat::of(&bytes).unwrap_or_default(),
+        bytes,
+    };
+    Ok(upload_and_copy(app, &clipboard, encoded, path.to_owned(), None).await)
 }
 
-/// Copies the PNG of a capture saved at `path`, after copying it the first time failed.
+/// Copies a capture saved at `path`, after copying it the first time failed.
 pub async fn copy_image(app: &adw::Application, path: &Path) -> Result<(), String> {
     let clipboard = clipboard();
-    let png = read_saved(path).await.map_err(|err| format!("{err:#}"))?;
+    let png = async {
+        let bytes = read_saved(path).await?;
+        anyhow::Ok(Arc::new(
+            runtime()
+                .spawn_blocking(move || output::png_of(&bytes))
+                .await??,
+        ))
+    }
+    .await
+    .map_err(|err| format!("{err:#}"))?;
     match provide(copy_through_flash(app, &clipboard).await, &png, app) {
         None => Ok(()),
         Some(reason) => Err(reason),
@@ -177,10 +255,28 @@ pub async fn copy_image(app: &adw::Application, path: &Path) -> Result<(), Strin
 
 async fn read_saved(path: &Path) -> anyhow::Result<Arc<Vec<u8>>> {
     let read_path = path.to_owned();
-    let png = runtime()
+    let bytes = runtime()
         .spawn_blocking(move || std::fs::read(&read_path))
         .await?
         .with_context(|| format!("could not read {}", path.display()))?;
+    Ok(Arc::new(bytes))
+}
+
+/// The PNG to copy for a capture, made from its image if that's still at hand.
+async fn png_to_copy(
+    encoded: &Encoded,
+    image: Option<Arc<RgbaImage>>,
+) -> anyhow::Result<Arc<Vec<u8>>> {
+    if encoded.format == ImageFormat::Png {
+        return Ok(encoded.bytes.clone());
+    }
+    let bytes = encoded.bytes.clone();
+    let png = runtime()
+        .spawn_blocking(move || match image {
+            Some(image) => output::encode_png(&image),
+            None => output::png_of(&bytes),
+        })
+        .await??;
     Ok(Arc::new(png))
 }
 
@@ -193,18 +289,21 @@ fn clipboard() -> Result<Clipboard, String> {
     Clipboard::get().map_err(|err| format!("the clipboard is unavailable: {err:#}"))
 }
 
-/// Uploads the PNG saved at `path` and copies the link or, if every upload fails, the image.
+/// Uploads the capture saved at `path` and copies the link or, if every upload fails, the image.
+/// The image is copied as a PNG, made from `image` if it's given.
 async fn upload_and_copy(
     app: &adw::Application,
     clipboard: &Result<Clipboard, String>,
-    png: Arc<Vec<u8>>,
+    encoded: Encoded,
     path: PathBuf,
+    image: Option<Arc<RgbaImage>>,
 ) -> Outcome {
     let file_name = path.file_name().map_or_else(
-        || "capture.png".to_owned(),
+        || format!("capture.{}", encoded.format.extension()),
         |name| name.to_string_lossy().into_owned(),
     );
-    match upload::upload(png.clone(), file_name).await {
+    let uploaded = upload::upload(encoded.bytes.clone(), file_name, encoded.format.mime()).await;
+    match uploaded {
         Ok(success) => {
             let not_copied = copy_text_through_flash(app, clipboard, &success.uploaded.url)
                 .await
@@ -217,7 +316,11 @@ async fn upload_and_copy(
         }
         Err(err) => {
             // The capture still ends up on the clipboard, as an image.
-            let not_copied = provide(copy_through_flash(app, clipboard).await, &png, app);
+            let copied = copy_through_flash(app, clipboard).await;
+            let not_copied = match png_to_copy(&encoded, image).await {
+                Ok(png) => provide(copied, &png, app),
+                Err(err) => Some(format!("{err:#}")),
+            };
             Outcome::UploadFailed {
                 path,
                 error: format!("{err:#}"),
@@ -355,10 +458,11 @@ fn monitor_index(monitors: &[gdk::Monitor], monitor: Option<&gdk::Monitor>) -> u
     index.unwrap_or(0)
 }
 
-async fn save(png: Arc<Vec<u8>>, dir: PathBuf) -> anyhow::Result<PathBuf> {
-    let stem = glib::DateTime::now_local()?.format("Tidepool_%Y-%m-%d_%H-%M-%S")?;
+async fn save(encoded: &Encoded, dir: PathBuf, stem: String) -> anyhow::Result<PathBuf> {
+    let bytes = encoded.bytes.clone();
+    let extension = encoded.format.extension();
     let path = runtime()
-        .spawn_blocking(move || tidepool_core::output::save(&png, &dir, &stem, "png"))
+        .spawn_blocking(move || output::save(&bytes, &dir, &stem, extension))
         .await??;
     Ok(path)
 }

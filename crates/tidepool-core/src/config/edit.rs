@@ -14,7 +14,10 @@ use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, TableLike, Value, value
 use super::{
     Config, ConfigError, DEFAULT_RETRIES, DEFAULT_TIMEOUT, UploaderKind, UploaderSettings, VERSION,
 };
-use crate::upload::{HttpConfig, S3Config};
+use crate::{
+    output::ImageFormat,
+    upload::{HttpConfig, S3Config},
+};
 
 /// A config file being changed.
 #[derive(Debug, Clone)]
@@ -51,6 +54,26 @@ impl ConfigEditor {
             Some(folder) => drop(general.insert("save_folder", value(folder))),
             None => drop(general.remove("save_folder")),
         }
+        Ok(())
+    }
+
+    /// Sets the template captures are named with, or goes back to the default with `None`.
+    pub fn set_file_name(&mut self, template: Option<&str>) -> Result<(), ConfigError> {
+        let general = self.general()?;
+        match template {
+            Some(template) => drop(general.insert("file_name", value(template))),
+            None => drop(general.remove("file_name")),
+        }
+        Ok(())
+    }
+
+    pub fn set_format(&mut self, format: ImageFormat) -> Result<(), ConfigError> {
+        self.general()?.insert("format", value(format.name()));
+        Ok(())
+    }
+
+    pub fn set_quality(&mut self, quality: u8) -> Result<(), ConfigError> {
+        self.general()?.insert("quality", value(i64::from(quality)));
         Ok(())
     }
 
@@ -458,6 +481,35 @@ request_url = "https://c.example/"
         let (text, config) = editor.finish().unwrap();
         assert!(!text.contains("save_folder"), "{text}");
         assert_eq!(config.general.save_folder, None);
+    }
+
+    #[test]
+    fn names_and_formats_are_written_to_the_general_table() {
+        let mut editor = ConfigEditor::new(Some("version = 1\n")).unwrap();
+        editor.set_file_name(Some("Shot_{date} \\{1\\}")).unwrap();
+        editor.set_format(ImageFormat::Webp).unwrap();
+        editor.set_quality(80).unwrap();
+        let (text, config) = editor.finish().unwrap();
+        assert_eq!(
+            text,
+            "version = 1\n\n[general]\nfile_name = 'Shot_{date} \\{1\\}'\nformat = \"webp\"\nquality = 80\n"
+        );
+        assert_eq!(config.general.file_name.source(), r"Shot_{date} \{1\}");
+        assert_eq!(config.general.format, ImageFormat::Webp);
+        assert_eq!(config.general.quality, 80);
+        let mut editor = ConfigEditor::new(Some(&text)).unwrap();
+        editor.set_file_name(None).unwrap();
+        let (text, config) = editor.finish().unwrap();
+        assert!(!text.contains("file_name"), "{text}");
+        assert_eq!(config.general.file_name, Default::default());
+    }
+
+    #[test]
+    fn an_invalid_file_name_isnt_written() {
+        let mut editor = ConfigEditor::new(Some("version = 1\n")).unwrap();
+        editor.set_file_name(Some("{app}")).unwrap();
+        let err = editor.finish().unwrap_err().to_string();
+        assert!(err.contains("`{app}` isn't a placeholder"), "{err}");
     }
 
     #[test]

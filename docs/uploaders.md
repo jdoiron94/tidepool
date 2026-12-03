@@ -133,7 +133,7 @@ Values can include placeholders in braces. The request settings (`request_url`, 
 
 | Placeholder | Becomes |
 | --- | --- |
-| `{filename}` | The capture's file name, such as `Tidepool_2026-11-29_21-30-00.png`. |
+| `{filename}` | The saved capture's file name, such as `Tidepool_2026-11-29_21-30-00.png`, or whatever the [file name template](../README.md#file-names-and-formats) makes. |
 | `{secret:NAME}` | The secret stored as `NAME`. If it's missing, that uploader fails and the next one is tried. Tidepool's own addition; ShareX doesn't have it. |
 
 The `http` uploader's response settings (`url`, `deletion_url` and `error_message`) can use:

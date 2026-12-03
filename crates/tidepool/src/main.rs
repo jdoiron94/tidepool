@@ -189,6 +189,9 @@ fn handle_command_line(
                 upload,
                 notify: cli::choice(notify, no_notify).unwrap_or(general.notifications),
                 save_folder: config_file::save_folder(&general),
+                file_name: general.file_name.clone(),
+                format: general.format,
+                quality: general.quality,
             };
             capture::run_for_command_line(
                 app,

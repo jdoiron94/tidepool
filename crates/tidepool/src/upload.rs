@@ -11,8 +11,12 @@ use tidepool_core::{
 
 use crate::{config_file, runtime::runtime};
 
-/// Uploads a PNG with the first configured uploader that succeeds.
-pub async fn upload(png: Arc<Vec<u8>>, file_name: String) -> anyhow::Result<Success> {
+/// Uploads an encoded image with the first configured uploader that succeeds.
+pub async fn upload(
+    bytes: Arc<Vec<u8>>,
+    file_name: String,
+    mime: &'static str,
+) -> anyhow::Result<Success> {
     let path = config_file::path();
     runtime()
         .spawn(async move {
@@ -33,9 +37,9 @@ pub async fn upload(png: Arc<Vec<u8>>, file_name: String) -> anyhow::Result<Succ
                     Secrets::default()
                 });
             let image = Image {
-                bytes: png,
+                bytes,
                 file_name,
-                mime: "image/png",
+                mime,
             };
             Ok(chain.upload(client()?, &image, &secrets).await?)
         })

@@ -30,7 +30,7 @@ Wayland only, no X11 ([ADR-0001](adr/0001-wayland-only-capture-backends.md)).
 
 ### Saving
 
-- Output folder and filename templates, such as `{date}_{app}_{counter}`
+- Output folder and file name templates, such as `Tidepool_{date}_{time}` or `{mode}_{random}` ([ADR-0012](adr/0012-file-name-templates-and-formats.md))
 - PNG, JPEG or WebP, with a quality setting for lossy formats
 - Metadata stripped on save
 - Image copied to the clipboard after saving
@@ -60,7 +60,7 @@ See [ADR-0003](adr/0003-hotkeys-run-workflows.md).
 
 See [ADR-0011](adr/0011-settings-window-edits-config-file.md).
 
-- Save folder, notifications and region confirmation
+- Save folder, file name, format and quality, notifications and region confirmation
 - Uploader list: turn on and off, reorder, remove, import `.sxcu` files, store secrets
 - Forms to add and edit HTTP and S3 uploaders
 - Every setting kept in the config file, which stays editable by hand

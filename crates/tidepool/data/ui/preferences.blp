@@ -45,6 +45,69 @@ template $TidepoolPreferences: Adw.PreferencesDialog {
           ]
         }
       }
+
+      Adw.EntryRow file_name_row {
+        title: _("File Name");
+        show-apply-button: true;
+
+        [suffix]
+        Gtk.Button reset_file_name_button {
+          icon-name: "edit-undo-symbolic";
+          tooltip-text: _("Use the Default File Name");
+          valign: center;
+          action-name: "preferences.reset-file-name";
+
+          styles [
+            "flat",
+          ]
+        }
+
+        [suffix]
+        Gtk.MenuButton {
+          icon-name: "help-about-symbolic";
+          tooltip-text: _("Placeholders");
+          valign: center;
+
+          popover: Gtk.Popover {
+            child: Gtk.Grid placeholders_grid {
+              row-spacing: 6;
+              column-spacing: 18;
+              margin-top: 12;
+              margin-bottom: 12;
+              margin-start: 12;
+              margin-end: 12;
+            };
+          };
+
+          styles [
+            "flat",
+          ]
+        }
+      }
+
+      Adw.ComboRow format_row {
+        title: _("Format");
+
+        model: Gtk.StringList {
+          strings [
+            _("PNG"),
+            _("JPEG"),
+            _("WebP"),
+          ]
+        };
+      }
+
+      Adw.SpinRow quality_row {
+        title: _("Quality");
+        subtitle: _("Higher quality keeps more detail and makes larger files");
+
+        adjustment: Gtk.Adjustment {
+          lower: 1;
+          upper: 100;
+          step-increment: 1;
+          page-increment: 10;
+        };
+      }
     }
 
     Adw.PreferencesGroup capture_group {

@@ -2,7 +2,7 @@
 
 A screenshot utility for Wayland desktops. Capture a region, a window or a whole screen, then save it, upload it to your preferred image hosts, or both, with the image or link copied to your clipboard.
 
-> **Status:** early development. Region, window, monitor and whole-desktop capture work on GNOME through the desktop portal: each capture is saved to `~/Pictures/Tidepool` and copied to the clipboard, or uploaded and its link copied, through a custom HTTP uploader or to S3-compatible storage. A notification shows how each capture went, and a Preferences window sets the save folder, notifications, region confirmation and the uploader list. History and hotkeys aren't built yet.
+> **Status:** early development. Region, window, monitor and whole-desktop capture work on GNOME through the desktop portal: each capture is saved to `~/Pictures/Tidepool` as PNG, JPEG or WebP, named from a template, and copied to the clipboard, or uploaded and its link copied, through a custom HTTP uploader or to S3-compatible storage. A notification shows how each capture went, and a Preferences window sets the save folder, file name, format, notifications, region confirmation and the uploader list. History and hotkeys aren't built yet.
 
 ## Planned features
 
@@ -90,7 +90,7 @@ The buttons still work after Tidepool has exited: clicking one starts it again. 
 
 ### Every mode
 
-The capture is copied to the clipboard and saved to `~/Pictures/Tidepool`, or the folder chosen in Preferences, and the saved path is printed. On GNOME, apps can only copy while one of their windows has focus, so window, monitor and desktop captures briefly open a one-pixel window to copy through. Wayland apps serve what they copy themselves, so Tidepool keeps running in the background until something else is copied.
+The capture is copied to the clipboard and saved to `~/Pictures/Tidepool`, or the folder chosen in Preferences, and the saved path is printed. It's saved as a PNG named like `Tidepool_2026-12-02_09-01-43.png` unless Preferences say otherwise; see [File names and formats](#file-names-and-formats). The clipboard always gets a PNG. On GNOME, apps can only copy while one of their windows has focus, so window, monitor and desktop captures briefly open a one-pixel window to copy through. Wayland apps serve what they copy themselves, so Tidepool keeps running in the background until something else is copied.
 
 ### Preferences
 
@@ -99,9 +99,30 @@ Run `tidepool` with no command to open its window, then choose Preferences from 
 ```toml
 [general]
 save_folder = "~/Pictures/Screenshots"   # an absolute path, or one starting with ~/; default ~/Pictures/Tidepool
+file_name = "Tidepool_{date}_{time}"     # without the extension; see below
+format = "png"                           # png, jpeg or webp; default png
+quality = 90                             # 1 to 100, for jpeg and webp; default 90
 notifications = true                     # default true
 confirm_region = false                   # default false
 ```
+
+### File names and formats
+
+Captures are named from a template, set in Preferences or as `file_name` in the config file. Placeholders go in braces:
+
+| Placeholder | Gives |
+| --- | --- |
+| `{date}` | The date, such as `2026-12-02` |
+| `{time}` | The time, such as `09-01-43` |
+| `{year}`, `{month}`, `{day}` | Parts of the date: `2026`, `12`, `02` |
+| `{hour}`, `{minute}`, `{second}` | Parts of the time, in 24-hour form: `09`, `01`, `43` |
+| `{mode}` | `region`, `window`, `monitor` or `desktop` |
+| `{width}`, `{height}` | The capture's size in pixels |
+| `{random}` | Ten random letters and digits, such as `h1n8khhdvc` |
+
+The extension comes from the format. A name that's taken gets ` (2)`, ` (3)` and so on, so nothing is overwritten. Names can't contain `/` or start with `.`, and a backslash makes a brace literal: `\{` in Preferences, or `\\{` between double quotes in the config file. Uploads use the saved file's name, so `{random}` keeps upload links from being guessed, for example with an S3 uploader's `key = "{filename}"`.
+
+PNG is lossless. JPEG and WebP make smaller files at the quality chosen, from 1 to 100. The default, 90, suits most screenshots, and lower values trade detail for size. JPEG has no transparency, so transparent pixels become white. A capture larger than 16,383 pixels on a side can't be WebP and is saved as PNG instead. Saved files carry no metadata. See [ADR-0012](docs/adr/0012-file-name-templates-and-formats.md).
 
 ### Running in the background
 
