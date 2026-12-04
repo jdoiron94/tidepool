@@ -407,7 +407,8 @@ async fn s3_upload_puts_a_signed_object() {
     );
 }
 
-/// A config with one S3 uploader, for the bucket `bucket` on `server`.
+/// A config with one S3 uploader, for the bucket `bucket` on `server`. The server's address is an
+/// IP address, so the bucket goes in the path.
 fn s3_uploader(server: &MockServer, bucket: &str) -> Config {
     Config::parse(&format!(
         r#"
@@ -417,7 +418,6 @@ fn s3_uploader(server: &MockServer, bucket: &str) -> Config {
         type = "s3"
         endpoint = "{}"
         bucket = "{bucket}"
-        path_style = true
         access_key_id = "AKID"
         secret_access_key = "{{secret:token}}"
         "#,
@@ -534,7 +534,6 @@ async fn s3_errors_report_the_code_and_message() {
         retries = 3
         endpoint = "{}"
         bucket = "shots"
-        path_style = true
         access_key_id = "AKID"
         secret_access_key = "{{secret:token}}"
         "#,

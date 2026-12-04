@@ -637,8 +637,9 @@ fn s3_rows(page: &adw::PreferencesPage, s3: &S3Config) -> S3Rows {
     let path_style = adw::SwitchRow::builder()
         .title("Path-Style Addressing")
         .subtitle(
-            "Put the bucket in the path rather than the host name. An IP address endpoint always \
-             needs this, and MinIO and Garage usually do",
+            "Put the bucket in the path rather than the host name, as MinIO and Garage usually \
+             need. It goes there anyway when it can't go in the host name, such as with an IP \
+             address endpoint",
         )
         .active(s3.path_style)
         .build();

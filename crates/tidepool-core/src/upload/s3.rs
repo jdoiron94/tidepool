@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use reqwest::{Client, Url, header::CONTENT_TYPE};
 use rusty_s3::{
-    Bucket, BucketError, Credentials, S3Action as _, UrlStyle,
+    Bucket, Credentials, S3Action as _, UrlStyle,
     actions::{DeleteObject, PutObject},
 };
 use serde::Deserialize;
@@ -41,7 +41,8 @@ pub struct S3Config {
     /// the link is the object's own address, which only works for a public bucket.
     pub public_url: Option<String>,
     /// Address the bucket in the path (`https://host/bucket/key`) rather than the host name
-    /// (`https://bucket.host/key`). MinIO and Garage usually need this.
+    /// (`https://bucket.host/key`). MinIO and Garage usually need this. Without it, the bucket
+    /// still goes in the path when it can't go in the host name, as with an IP address.
     #[serde(default)]
     pub path_style: bool,
     /// A canned ACL to give the object, such as `public-read`, for buckets that use ACLs.
@@ -94,16 +95,8 @@ impl S3Uploader {
                 "the bucket is empty",
             ));
         }
-        let style = match config.path_style {
+        let style = match config.path_style || !fits_in_host_name(&config.bucket, &endpoint) {
             true => UrlStyle::Path,
-            // `web_url` checked there's a host, so one that isn't a domain is an IP address.
-            false if endpoint.domain().is_none() => {
-                return Err(TemplateError::invalid(
-                    &config.endpoint,
-                    "the endpoint is an IP address, so the bucket can't go in its host name: \
-                     turn on path-style addressing (`path_style = true`)",
-                ));
-            }
             false => UrlStyle::VirtualHost,
         };
         let bucket = Bucket::new(
@@ -112,18 +105,11 @@ impl S3Uploader {
             config.bucket.clone(),
             config.region.clone(),
         )
-        .map_err(|err| match err {
-            // The endpoint's host is valid, so the bucket's name is what didn't fit in it.
-            BucketError::ParseError(_) => TemplateError::invalid(
-                &config.bucket,
-                "the bucket's name can't go in a host name, which takes lowercase letters, \
-                 numbers, hyphens and dots: rename the bucket or turn on path-style addressing \
-                 (`path_style = true`)",
-            ),
-            _ => TemplateError::invalid(
+        .map_err(|err| {
+            TemplateError::invalid(
                 &config.endpoint,
                 &format!("can't address the bucket there: {err}"),
-            ),
+            )
         })?;
         let secret_access_key = request(&config.secret_access_key)?;
         if secret_access_key.secret_names().next().is_none() {
@@ -298,6 +284,25 @@ fn error_detail(body: &str) -> String {
     }
 }
 
+/// Whether `bucket` can go in the host name of `endpoint`, as in `https://bucket.host/key`. It
+/// can't when the endpoint is an IP address, or when the bucket's name isn't made of DNS labels:
+/// lowercase letters, numbers and hyphens, separated by dots. Over HTTPS it can't have dots
+/// either, because a service's certificate covers one label in front of its own name.
+fn fits_in_host_name(bucket: &str, endpoint: &Url) -> bool {
+    let label = |label: &str| {
+        (1..=63).contains(&label.len())
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    // `web_url` checked there's a host, so one that isn't a domain is an IP address.
+    endpoint.domain().is_some()
+        && bucket.split('.').all(label)
+        && !(endpoint.scheme() == "https" && bucket.contains('.'))
+}
+
 /// Replaces the escapes XML text uses for markup characters.
 fn unescape(text: &str) -> String {
     text.replace("&lt;", "<")
@@ -372,40 +377,55 @@ mod tests {
         assert!(S3Uploader::new(&config).is_err());
     }
 
+    /// The link to `a.png` with the endpoint and bucket given.
+    fn link_at(endpoint: &str, bucket: &str) -> String {
+        let mut config = config("");
+        config.endpoint = endpoint.to_owned();
+        config.bucket = bucket.to_owned();
+        S3Uploader::new(&config).unwrap().link("a.png")
+    }
+
     #[test]
-    fn ip_address_endpoints_need_path_style() {
+    fn ip_address_endpoints_put_the_bucket_in_the_path() {
         for endpoint in ["http://127.0.0.1:9000", "http://[::1]:9000"] {
-            let mut config = config("");
-            config.endpoint = endpoint.to_owned();
-            let err = S3Uploader::new(&config).unwrap_err().to_string();
             assert_eq!(
-                err,
-                format!(
-                    "`{endpoint}`: the endpoint is an IP address, so the bucket can't go in its \
-                     host name: turn on path-style addressing (`path_style = true`)"
-                )
+                link_at(endpoint, "shots"),
+                format!("{endpoint}/shots/a.png")
             );
-            config.path_style = true;
-            let uploader = S3Uploader::new(&config).unwrap();
-            assert_eq!(uploader.link("a.png"), format!("{endpoint}/shots/a.png"));
         }
     }
 
     #[test]
-    fn bucket_names_must_fit_in_a_host_name_without_path_style() {
-        for bucket in ["Shots", "my shots", "shots:1"] {
-            let mut config = config("");
-            config.bucket = bucket.to_owned();
-            let err = S3Uploader::new(&config).unwrap_err().to_string();
-            assert!(
-                err.starts_with(&format!(
-                    "`{bucket}`: the bucket's name can't go in a host name"
-                )),
-                "{err}"
+    fn buckets_that_cant_be_in_a_host_name_go_in_the_path() {
+        for (bucket, path) in [
+            ("Shots", "Shots"),
+            ("my_shots", "my_shots"),
+            ("-shots", "-shots"),
+            ("shots..1", "shots..1"),
+            ("my shots", "my%20shots"),
+            ("shots:1", "shots%3A1"),
+        ] {
+            assert_eq!(
+                link_at("https://s3.example.com", bucket),
+                format!("https://s3.example.com/{path}/a.png")
             );
-            config.path_style = true;
-            assert!(S3Uploader::new(&config).is_ok(), "{bucket}");
         }
+        assert_eq!(
+            link_at("https://s3.example.com", "my-shots-2"),
+            "https://my-shots-2.s3.example.com/a.png"
+        );
+    }
+
+    #[test]
+    fn buckets_with_dots_go_in_the_path_over_https() {
+        assert_eq!(
+            link_at("https://s3.example.com", "img.example.org"),
+            "https://s3.example.com/img.example.org/a.png"
+        );
+        assert_eq!(
+            link_at("http://s3.example.com", "img.example.org"),
+            "http://img.example.org.s3.example.com/a.png"
+        );
     }
 
     #[test]
