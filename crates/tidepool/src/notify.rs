@@ -17,13 +17,22 @@ use anyhow::Context as _;
 use gtk::{gdk, gio, glib, prelude::*};
 
 use crate::{
-    capture::{self, Outcome},
-    glib_text,
+    capture::{self, Left, Outcome},
+    glib_text, history,
     runtime::runtime,
 };
 
 /// Each capture's notification replaces the last one, so they don't pile up.
 const ID: &str = "capture";
+
+/// When a capture shows a notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum When {
+    Always,
+    /// Only if something went wrong.
+    Problems,
+    Never,
+}
 
 /// Adds the actions notification buttons run.
 pub fn install_actions(app: &adw::Application) {
@@ -45,7 +54,7 @@ pub fn install_actions(app: &adw::Application) {
             if let Err(err) = &result {
                 tracing::warn!("could not retry the upload: {err:#}");
             }
-            outcome(&app, &result);
+            outcome(&app, &result, When::Always);
         });
     });
     add_text_action(app, "open-uri", |app, uri| {
@@ -68,17 +77,43 @@ pub fn install_actions(app: &adw::Application) {
     });
 }
 
-/// Shows the notification for how a capture ended. A cancelled capture shows none.
-pub fn outcome(app: &adw::Application, result: &anyhow::Result<Outcome>) {
+/// Whether something about a capture went wrong. Cancelling one doesn't count.
+fn went_wrong(result: &anyhow::Result<Outcome>) -> bool {
+    match result {
+        Ok(Outcome::Saved { left, .. } | Outcome::Uploaded { left, .. }) => {
+            matches!(left, Left::Failed(_))
+        }
+        Ok(Outcome::Cancelled) => false,
+        Ok(Outcome::UploadFailed { .. }) | Err(_) => true,
+    }
+}
+
+/// Shows the notification for how a capture ended, if `when` calls for one. A cancelled capture
+/// shows none.
+pub fn outcome(app: &adw::Application, result: &anyhow::Result<Outcome>, when: When) {
+    match when {
+        When::Always => {}
+        When::Problems if went_wrong(result) => {}
+        When::Problems | When::Never => return,
+    }
     let notification = match result {
-        Ok(Outcome::Saved { path, not_copied }) => {
-            let body = match not_copied {
-                None => "Copied to the clipboard".to_owned(),
-                Some(reason) => format!("Not copied: {}", glib_text(reason)),
+        Ok(Outcome::Saved { path, left }) => {
+            let body = match left {
+                Left::Image | Left::Link => "Copied to the clipboard".to_owned(),
+                Left::Nothing => path
+                    .file_name()
+                    .map_or_else(String::new, |name| glib_text(&name.to_string_lossy())),
+                Left::Failed(reason) => format!("Not copied: {}", glib_text(reason)),
             };
-            let notification = with_image("Screenshot saved", &body, path);
-            add_path_button(&notification, "Show in Files", "show-file", path);
-            if not_copied.is_some() {
+            // One that's only kept in the history has no file to point to.
+            let notification = if history::keeps(path) {
+                with_image("Screenshot taken", &body, path)
+            } else {
+                let notification = with_image("Screenshot saved", &body, path);
+                add_path_button(&notification, "Show in Files", "show-file", path);
+                notification
+            };
+            if matches!(left, Left::Failed(_)) {
                 add_path_button(&notification, "Copy Image", "copy-image", path);
             }
             notification
@@ -86,12 +121,14 @@ pub fn outcome(app: &adw::Application, result: &anyhow::Result<Outcome>) {
         Ok(Outcome::Uploaded {
             path,
             success,
-            not_copied,
+            left,
         }) => {
             let url = &success.uploaded.url;
-            let body = match not_copied {
-                None => format!("{url}\nLink copied to the clipboard"),
-                Some(reason) => format!("{url}\nNot copied: {}", glib_text(reason)),
+            let body = match left {
+                Left::Link => format!("{url}\nLink copied to the clipboard"),
+                Left::Image => format!("{url}\nImage copied to the clipboard"),
+                Left::Nothing => url.clone(),
+                Left::Failed(reason) => format!("{url}\nNot copied: {}", glib_text(reason)),
             };
             let notification = with_image("Screenshot uploaded", &body, path);
             notification
@@ -103,20 +140,17 @@ pub fn outcome(app: &adw::Application, result: &anyhow::Result<Outcome>) {
             );
             notification
         }
-        Ok(Outcome::UploadFailed {
-            path,
-            error,
-            not_copied,
-        }) => {
-            let fallback = match not_copied {
-                None => "The image was copied instead.",
-                Some(_) => "The screenshot was saved.",
+        Ok(Outcome::UploadFailed { path, error, left }) => {
+            let fallback = match left {
+                Left::Image => "The image was copied.",
+                _ if history::keeps(path) => "The screenshot is in the history.",
+                _ => "The screenshot was saved.",
             };
             let body = format!("{}\n{fallback}", glib_text(error));
             let notification = with_image("Upload failed", &body, path);
             notification.set_priority(gio::NotificationPriority::High);
             add_path_button(&notification, "Retry", "retry-upload", path);
-            if not_copied.is_some() {
+            if matches!(left, Left::Failed(_)) {
                 add_path_button(&notification, "Copy Image", "copy-image", path);
             }
             notification
@@ -281,6 +315,27 @@ async fn open_uri(uri: &str, token: Option<ashpd::ActivationToken>) -> anyhow::R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_problems_count_as_going_wrong() {
+        let path = PathBuf::from("/shots/a.png");
+        let saved = |left| {
+            Ok(Outcome::Saved {
+                path: path.clone(),
+                left,
+            })
+        };
+        assert!(!went_wrong(&saved(Left::Image)));
+        assert!(!went_wrong(&saved(Left::Nothing)));
+        assert!(went_wrong(&saved(Left::Failed("no focus".to_owned()))));
+        assert!(!went_wrong(&Ok(Outcome::Cancelled)));
+        assert!(went_wrong(&Err(anyhow::anyhow!("no portal"))));
+        assert!(went_wrong(&Ok(Outcome::UploadFailed {
+            path,
+            error: "offline".to_owned(),
+            left: Left::Image,
+        })));
+    }
 
     #[test]
     fn paths_round_trip_through_variants() {

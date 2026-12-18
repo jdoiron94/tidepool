@@ -50,7 +50,7 @@ See [ADR-0006](adr/0006-upload-fallback-chain.md).
 
 ### Hotkeys and workflows
 
-See [ADR-0003](adr/0003-hotkeys-run-workflows.md).
+See [ADR-0003](adr/0003-hotkeys-run-workflows.md) and [ADR-0014](adr/0014-workflows-and-hotkeys.md).
 
 - Each hotkey runs a workflow: a capture mode followed by after-capture steps (preview, save, upload, copy, notify)
 - Global hotkeys through the GlobalShortcuts portal where the desktop provides it
@@ -61,6 +61,7 @@ See [ADR-0003](adr/0003-hotkeys-run-workflows.md).
 See [ADR-0011](adr/0011-settings-window-edits-config-file.md).
 
 - Save folder, file name, format and quality, notifications and region confirmation
+- Workflow list: add, edit and remove, turn hotkeys on and off, and see and set each workflow's keys
 - Uploader list: turn on and off, reorder, remove, import `.sxcu` files, store secrets
 - Forms to add and edit HTTP and S3 uploaders
 - Every setting kept in the config file, which stays editable by hand

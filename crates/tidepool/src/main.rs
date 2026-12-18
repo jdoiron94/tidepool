@@ -3,8 +3,10 @@ mod cli;
 mod clipboard;
 mod config_file;
 mod flash;
+mod form;
 mod history;
 mod history_row;
+mod hotkeys;
 mod notify;
 mod preferences;
 mod runtime;
@@ -14,6 +16,7 @@ mod upload;
 mod uploader_form;
 mod uploaders;
 mod window;
+mod workflow_form;
 
 use std::{cell::Cell, rc::Rc};
 
@@ -21,12 +24,15 @@ use adw::prelude::*;
 use clap::Parser as _;
 use gtk::{gio, glib};
 
-use tidepool_core::config::General;
+use tidepool_core::{
+    config::General,
+    workflow::{self, ToCopy, Workflow},
+};
 
 use crate::{
+    capture::Capturing,
     cli::{CaptureMode, Cli, Command},
     preferences::TidepoolPreferences,
-    selector::CaptureOn,
     window::TidepoolWindow,
 };
 
@@ -35,7 +41,6 @@ const APP_ID: &str = "io.github.jdoiron94.Tidepool";
 /// State shared by command-line invocations handled in this process.
 #[derive(Default)]
 struct Invocations {
-    capturing: Cell<bool>,
     /// The exit status for a command line run in this process rather than forwarded to it. GLib
     /// fixes that status when the handler returns, before an async capture has finished.
     local_status: Cell<Option<u8>>,
@@ -67,10 +72,23 @@ fn main() -> glib::ExitCode {
     let invocations = Rc::new(Invocations::default());
 
     notify::install_actions(&app);
-    app.add_action_entries([gio::ActionEntry::builder("preferences")
-        .activate(|app: &adw::Application, _, _| show_preferences(app))
-        .build()]);
+    app.add_action_entries([
+        gio::ActionEntry::builder("preferences")
+            .activate(|app: &adw::Application, _, _| show_preferences(app))
+            .build(),
+        gio::ActionEntry::builder("quit")
+            .activate(|app: &adw::Application, _, _| app.quit())
+            .build(),
+    ]);
     app.set_accels_for_action("app.preferences", &["<Control>comma"]);
+    app.set_accels_for_action("app.quit", &["<Control>q"]);
+    // Started in the background, at login or by a notification. A command that's run while
+    // Tidepool isn't running leaves the hotkeys alone, so that it ends when it's done.
+    app.connect_startup(|app| {
+        if app.flags().contains(gio::ApplicationFlags::IS_SERVICE) {
+            hotkeys::start(app);
+        }
+    });
     app.connect_activate(|app| {
         present_main_window(app);
     });
@@ -109,6 +127,7 @@ fn present_main_window(app: &adw::Application) -> TidepoolWindow {
         .find_map(|window| window.downcast::<TidepoolWindow>().ok())
         .unwrap_or_else(|| TidepoolWindow::new(app));
     window.present();
+    hotkeys::start_under(app, window.upcast_ref());
     window
 }
 
@@ -123,21 +142,42 @@ fn show_preferences(app: &adw::Application) {
     }
 }
 
-/// The mode to capture in. Region capture waits for Enter if --confirm says to or, without
-/// --confirm or --no-confirm, if Preferences do.
-fn capture_mode(mode: CaptureMode, general: &General) -> capture::Mode {
-    match mode {
+/// What a `tidepool capture` command does: what a workflow that saves and copies would, changed by
+/// the command's flags.
+fn capture_options(
+    mode: &CaptureMode,
+    upload: bool,
+    notify: Option<bool>,
+    delay: u32,
+    general: &General,
+) -> capture::Options {
+    let (mode, confirm) = match mode {
         CaptureMode::Region {
             confirm,
             no_confirm,
-        } => match cli::choice(confirm, no_confirm).unwrap_or(general.confirm_region) {
-            true => capture::Mode::Region(CaptureOn::Enter),
-            false => capture::Mode::Region(CaptureOn::Release),
-        },
-        CaptureMode::Desktop => capture::Mode::Desktop,
-        CaptureMode::Monitor => capture::Mode::Monitor,
-        CaptureMode::Window => capture::Mode::Window,
+        } => (
+            workflow::CaptureMode::Region,
+            cli::choice(*confirm, *no_confirm),
+        ),
+        CaptureMode::Desktop => (workflow::CaptureMode::Desktop, None),
+        CaptureMode::Monitor => (workflow::CaptureMode::Monitor, None),
+        CaptureMode::Window => (workflow::CaptureMode::Window, None),
+    };
+    let workflow = Workflow {
+        mode,
+        confirm,
+        delay,
+        upload,
+        copy: if upload { ToCopy::Link } else { ToCopy::Image },
+        ..Workflow::new("")
+    };
+    let mut options = capture::Options::for_workflow(&workflow, general);
+    match notify {
+        Some(true) => options.notify = notify::When::Always,
+        Some(false) => options.notify = notify::When::Never,
+        None => {}
     }
+    options
 }
 
 fn handle_command_line(
@@ -158,56 +198,113 @@ fn handle_command_line(
         }
     };
 
-    match cli.command {
+    let options = match cli.command {
         None => {
             app.activate();
-            glib::ExitCode::SUCCESS
+            return glib::ExitCode::SUCCESS;
         }
         Some(Command::Secret { .. } | Command::Uploader { .. }) => {
             // Handled in `main` before a command line can be forwarded.
             cmdline.printerr_literal("tidepool: secret and uploader commands can't be forwarded\n");
-            glib::ExitCode::FAILURE
+            return glib::ExitCode::FAILURE;
         }
+        // Settings are read for each capture, so changes made in Preferences apply straight away.
         Some(Command::Capture {
             upload,
             notify,
             no_notify,
+            delay,
             mode,
         }) => {
-            if invocations.capturing.replace(true) {
-                cmdline.printerr_literal("tidepool: a capture is already in progress\n");
-                return glib::ExitCode::FAILURE;
-            }
-            let is_remote = cmdline.is_remote();
-            let invocations = invocations.clone();
-            // Read for each capture, so changes made in Preferences apply straight away.
             let (general, invalid) = config_file::general();
             if let Some(invalid) = invalid {
                 cmdline.printerr_literal(&glib_text(&format!(
                     "tidepool: {invalid}; using the default settings\n"
                 )));
             }
-            let options = capture::Options {
-                upload,
-                notify: cli::choice(notify, no_notify).unwrap_or(general.notifications),
-                save_folder: config_file::save_folder(&general),
-                file_name: general.file_name.clone(),
-                format: general.format,
-                quality: general.quality,
-            };
-            capture::run_for_command_line(
-                app,
-                cmdline,
-                capture_mode(mode, &general),
-                options,
-                move |status| {
-                    invocations.capturing.set(false);
-                    if !is_remote {
-                        invocations.local_status.set(Some(status));
-                    }
-                },
-            );
-            glib::ExitCode::SUCCESS
+            let notify = cli::choice(notify, no_notify);
+            capture_options(&mode, upload, notify, delay, &general)
         }
+        Some(Command::Run { workflow }) => match capture::Options::for_workflow_called(&workflow) {
+            Ok(options) => options,
+            Err(err) => {
+                cmdline.printerr_literal(&glib_text(&format!("tidepool: {err:#}\n")));
+                return glib::ExitCode::FAILURE;
+            }
+        },
+    };
+    let Some(capturing) = Capturing::begin() else {
+        cmdline.printerr_literal("tidepool: a capture is already in progress\n");
+        return glib::ExitCode::FAILURE;
+    };
+    let is_remote = cmdline.is_remote();
+    let invocations = invocations.clone();
+    capture::run_for_command_line(app, cmdline, options, capturing, move |status| {
+        if !is_remote {
+            invocations.local_status.set(Some(status));
+        }
+    });
+    glib::ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::{capture::Mode, notify::When, selector::CaptureOn};
+
+    #[test]
+    fn capture_flags_win_over_preferences() {
+        let quiet = General {
+            notifications: false,
+            confirm_region: true,
+            ..General::default()
+        };
+        let region = |confirm, no_confirm| CaptureMode::Region {
+            confirm,
+            no_confirm,
+        };
+        let options = capture_options(&region(false, false), false, None, 0, &quiet);
+        assert_eq!(options.mode, Mode::Region(CaptureOn::Enter));
+        assert_eq!(options.notify, When::Never);
+        assert_eq!(options.copy, ToCopy::Image);
+        assert!(options.save_folder.is_some());
+
+        let options = capture_options(&region(false, true), true, Some(true), 5, &quiet);
+        assert_eq!(options.mode, Mode::Region(CaptureOn::Release));
+        assert_eq!(options.notify, When::Always);
+        assert_eq!(options.copy, ToCopy::Link);
+        assert_eq!(options.delay, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn workflows_without_a_notification_still_report_problems() {
+        let loud = General::default();
+        let quiet = General {
+            notifications: false,
+            ..General::default()
+        };
+        let workflow = |notify, save| Workflow {
+            notify,
+            save,
+            ..Workflow::new("x")
+        };
+        let when = |workflow, general| capture::Options::for_workflow(&workflow, general).notify;
+        assert_eq!(when(workflow(true, true), &loud), When::Always);
+        assert_eq!(when(workflow(false, true), &loud), When::Problems);
+        assert_eq!(when(workflow(true, true), &quiet), When::Never);
+        let unsaved = capture::Options::for_workflow(&workflow(true, false), &loud);
+        assert_eq!(unsaved.save_folder, None);
+    }
+
+    #[test]
+    fn only_one_capture_is_taken_at_a_time() {
+        let first = Capturing::begin().unwrap();
+        assert!(Capturing::begin().is_none());
+        // Being refused doesn't end the first one's turn.
+        assert!(Capturing::begin().is_none());
+        drop(first);
+        assert!(Capturing::begin().is_some());
     }
 }

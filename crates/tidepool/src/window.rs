@@ -16,7 +16,7 @@ use tidepool_core::{
 };
 
 use crate::{
-    capture::{self, Outcome},
+    capture::{self, Left, Outcome},
     clipboard::Clipboard,
     glib_text,
     history::{self, Change},
@@ -464,12 +464,10 @@ impl TidepoolWindow {
         self.refresh(entry.id);
         match outcome {
             Ok(Outcome::Uploaded {
-                not_copied: None, ..
-            }) => self.toast("Uploaded, and the link copied"),
-            Ok(Outcome::Uploaded {
-                not_copied: Some(reason),
+                left: Left::Failed(reason),
                 ..
             }) => self.show_problem("Uploaded, but the Link Wasn't Copied", &reason),
+            Ok(Outcome::Uploaded { .. }) => self.toast("Uploaded, and the link copied"),
             Ok(Outcome::UploadFailed { error, .. }) => self.show_problem("Upload Failed", &error),
             Ok(Outcome::Saved { .. } | Outcome::Cancelled) => {}
             Err(err) => self.show_problem("Upload Failed", &format!("{err:#}")),
@@ -505,25 +503,40 @@ impl TidepoolWindow {
     }
 
     async fn remove(&self, entry: Entry) {
+        let kept = history::keeps(&entry.path) && entry.path.exists();
         // Once it's gone, so is the only way to delete its upload from Tidepool.
-        if let Upload::Uploaded {
-            url,
-            deletion: Some(_),
-            ..
-        } = &entry.upload
-        {
-            let body = format!(
+        let upload = match &entry.upload {
+            Upload::Uploaded {
+                url,
+                deletion: Some(_),
+                ..
+            } => Some(url),
+            _ => None,
+        };
+        let warning = match (kept, upload) {
+            (false, None) => None,
+            (true, None) => Some(
+                "The screenshot wasn't saved anywhere else, so its image will be deleted."
+                    .to_owned(),
+            ),
+            (false, Some(url)) => Some(format!(
                 "Tidepool won't be able to delete the upload at {url} any more. The saved \
                  screenshot and the upload stay."
-            );
-            if !self.confirm("Remove from History?", &body, "_Remove").await {
-                return;
-            }
+            )),
+            (true, Some(url)) => Some(format!(
+                "The screenshot wasn't saved anywhere else, so its image will be deleted. The \
+                 upload at {url} stays, but Tidepool won't be able to delete it any more."
+            )),
+        };
+        if let Some(warning) = warning
+            && !self
+                .confirm("Remove from History?", &warning, "_Remove")
+                .await
+        {
+            return;
         }
-        let id = entry.id;
-        match history::with(move |history| Ok(history.remove(id)?)).await {
-            Ok(_) => history::changed(Change::Removed(id)),
-            Err(err) => self.show_problem("It Wasn't Removed", &format!("{err:#}")),
+        if let Err(err) = history::remove(entry.id, entry.path).await {
+            self.show_problem("It Wasn't Removed", &format!("{err:#}"));
         }
     }
 
@@ -532,16 +545,16 @@ impl TidepoolWindow {
             .confirm(
                 "Clear the History?",
                 "Every screenshot will be removed from the history, along with the links to its \
-                 upload and the means to delete it. The saved screenshots and the uploads stay.",
+                 upload and the means to delete it. The saved screenshots and the uploads stay, \
+                 but screenshots that were only kept here are deleted.",
                 "_Clear",
             )
             .await;
         if !confirmed {
             return;
         }
-        match history::with(|history| Ok(history.clear()?)).await {
-            Ok(()) => history::changed(Change::Cleared),
-            Err(err) => self.show_problem("The History Wasn't Cleared", &format!("{err:#}")),
+        if let Err(err) = history::clear().await {
+            self.show_problem("The History Wasn't Cleared", &format!("{err:#}"));
         }
     }
 }

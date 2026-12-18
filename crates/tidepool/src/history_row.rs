@@ -10,7 +10,7 @@ use tidepool_core::{
     upload::Deletion,
 };
 
-use crate::glib_text;
+use crate::{glib_text, history};
 
 mod imp {
     use super::*;
@@ -87,7 +87,7 @@ impl TidepoolHistoryRow {
 
         let (status, tooltip, is_error) = match uploading {
             true => ("Uploading…".to_owned(), None, false),
-            false => status(entry, entry.path.exists()),
+            false => status(entry, entry.path.exists(), history::keeps(&entry.path)),
         };
         // A link is cut in the middle, keeping its host and file name; anything else at the end.
         imp.status.set_ellipsize(match entry.upload.url() {
@@ -158,13 +158,17 @@ fn mode_label(mode: &str) -> &str {
     }
 }
 
-/// The line about where a capture is: its link, its file, or what went wrong. Returns the line,
-/// a tooltip with more, and whether it reports a problem.
-fn status(entry: &Entry, file_exists: bool) -> (String, Option<String>, bool) {
-    let file = entry.path.file_name().map_or_else(
-        || entry.path.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    );
+/// The line about where a capture is: its link, its file, or what went wrong. `kept` is whether
+/// its image is only kept in the history. Returns the line, a tooltip with more, and whether it
+/// reports a problem.
+fn status(entry: &Entry, file_exists: bool, kept: bool) -> (String, Option<String>, bool) {
+    let file = match kept {
+        true => "Not saved, only kept here".to_owned(),
+        false => entry.path.file_name().map_or_else(
+            || entry.path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        ),
+    };
     match &entry.upload {
         Upload::Uploaded { url, uploader, .. } => (
             url.clone(),
@@ -257,13 +261,13 @@ mod tests {
             url: "https://i.example/a.png".to_owned(),
             deletion: None,
         });
-        assert_eq!(status(&uploaded, false).0, "https://i.example/a.png");
+        assert_eq!(status(&uploaded, false, false).0, "https://i.example/a.png");
 
         let failed = entry(Upload::Failed {
             error: "offline".to_owned(),
         });
         assert_eq!(
-            status(&failed, true),
+            status(&failed, true, false),
             (
                 "Upload failed: offline".to_owned(),
                 Some("offline".to_owned()),
@@ -271,8 +275,12 @@ mod tests {
             )
         );
 
-        assert_eq!(status(&entry(Upload::None), true).0, "a.png");
-        let missing = status(&entry(Upload::None), false);
+        assert_eq!(status(&entry(Upload::None), true, false).0, "a.png");
+        assert_eq!(
+            status(&entry(Upload::None), true, true).0,
+            "Not saved, only kept here"
+        );
+        let missing = status(&entry(Upload::None), false, false);
         assert_eq!(missing.0, "The file was moved or deleted");
         assert!(missing.2);
 
@@ -280,7 +288,10 @@ mod tests {
             uploader: "host".to_owned(),
             url: "https://i.example/a.png".to_owned(),
         });
-        assert_eq!(status(&deleted, true).0, "a.png · upload deleted from host");
+        assert_eq!(
+            status(&deleted, true, false).0,
+            "a.png · upload deleted from host"
+        );
     }
 
     /// The labels of a menu's items, section by section.

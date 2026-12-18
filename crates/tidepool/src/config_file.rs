@@ -8,9 +8,9 @@ use std::{
 };
 
 use anyhow::Context as _;
-use gtk::glib;
+use gtk::{gio, glib, prelude::*};
 use tidepool_core::{
-    config::{Config, General, UploaderKind, UploaderSettings, edit::ConfigEditor},
+    config::{Config, ConfigError, General, UploaderKind, UploaderSettings, edit::ConfigEditor},
     secrets, sxcu,
 };
 
@@ -28,6 +28,44 @@ pub fn read() -> anyhow::Result<Option<String>> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(err) => Err(err).context(format!("could not read {}", path.display())),
     }
+}
+
+/// The config as it is now. A missing file is the default config.
+pub fn load() -> anyhow::Result<Config> {
+    let path = path();
+    Config::load(&path).with_context(|| format!("the config at {} is invalid", path.display()))
+}
+
+/// Makes a change to the file as it is now, and returns its new text and what that means. Nothing
+/// is written if the result isn't a valid config.
+pub fn edit(
+    change: impl FnOnce(&mut ConfigEditor) -> Result<(), ConfigError>,
+) -> anyhow::Result<(String, Config)> {
+    let edited = try_edit(change)?;
+    write(&edited.0)?;
+    Ok(edited)
+}
+
+/// Makes a change as [`edit`] does, without writing it.
+pub fn try_edit(
+    change: impl FnOnce(&mut ConfigEditor) -> Result<(), ConfigError>,
+) -> anyhow::Result<(String, Config)> {
+    let mut editor = ConfigEditor::new(read()?.as_deref())?;
+    change(&mut editor)?;
+    Ok(editor.finish()?)
+}
+
+/// Calls `on_change` on the main thread when the file changes, for as long as the monitor is kept.
+/// The file that's watched is the one a symlink points to, since that's the one written.
+pub fn watch(on_change: impl Fn() + 'static) -> Option<gio::FileMonitor> {
+    let path = path();
+    let watched = std::fs::canonicalize(&path).unwrap_or(path);
+    let monitor = gio::File::for_path(&watched)
+        .monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+        .inspect_err(|err| tracing::warn!(%err, "could not watch the config file"))
+        .ok()?;
+    monitor.connect_changed(move |_, _, _, _| on_change());
+    Some(monitor)
 }
 
 /// The general settings. A config that can't be read gives the defaults, so captures still work,

@@ -5,6 +5,7 @@
 
 use std::{
     cell::RefCell,
+    os::unix::fs::DirBuilderExt as _,
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
 };
@@ -24,6 +25,39 @@ pub fn path() -> PathBuf {
     glib::user_data_dir()
         .join("tidepool")
         .join("history.sqlite")
+}
+
+/// Where the images of captures that weren't saved anywhere else are kept, so they can still be
+/// opened, copied and uploaded (ADR-0014).
+fn captures_folder() -> PathBuf {
+    glib::user_data_dir().join("tidepool").join("captures")
+}
+
+/// Whether the capture at `path` is only kept in the history, and so goes when its entry does.
+pub fn keeps(path: &Path) -> bool {
+    path.parent() == Some(&captures_folder())
+}
+
+/// The folder for captures that aren't saved anywhere else, created if it isn't there. Like the
+/// history, only the user can read it.
+pub fn create_captures_folder() -> anyhow::Result<PathBuf> {
+    let folder = captures_folder();
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&folder)
+        .with_context(|| format!("could not create {}", folder.display()))?;
+    Ok(folder)
+}
+
+/// Deletes the image at `path` if it was only kept in the history.
+fn delete_kept(path: &Path) {
+    if keeps(path)
+        && let Err(err) = std::fs::remove_file(path)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(path = %path.display(), %err, "could not delete a capture's image");
+    }
 }
 
 /// A change to the history, made by this process.
@@ -121,6 +155,34 @@ pub async fn add(captured: Captured) -> Option<i64> {
             None
         }
     }
+}
+
+/// Removes capture `id`, saved at `path`, from the history, along with its image if that was only
+/// kept there.
+pub async fn remove(id: i64, path: PathBuf) -> anyhow::Result<()> {
+    with(move |history| {
+        history.remove(id)?;
+        delete_kept(&path);
+        Ok(())
+    })
+    .await?;
+    changed(Change::Removed(id));
+    Ok(())
+}
+
+/// Removes every capture from the history, along with the images that were only kept there.
+pub async fn clear() -> anyhow::Result<()> {
+    with(|history| {
+        let entries = history.entries()?;
+        history.clear()?;
+        for entry in entries {
+            delete_kept(&entry.path);
+        }
+        Ok(())
+    })
+    .await?;
+    changed(Change::Cleared);
+    Ok(())
 }
 
 /// Records how uploading capture `id` went.

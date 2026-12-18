@@ -2933,6 +2933,7 @@ dependencies = [
  "anyhow",
  "ashpd",
  "clap",
+ "futures-util",
  "gdk4-wayland",
  "gio",
  "glib-build-tools",

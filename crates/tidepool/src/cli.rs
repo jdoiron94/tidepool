@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
+use tidepool_core::workflow::MAX_DELAY;
 
 #[derive(Debug, Parser, PartialEq)]
 #[command(name = "tidepool", version, about = "Screenshots for Wayland")]
@@ -27,8 +28,23 @@ pub enum Command {
         /// Don't show a desktop notification when the capture is done, whatever Preferences say.
         #[arg(long, global = true, overrides_with = "notify")]
         no_notify: bool,
+        /// Wait this many seconds first.
+        #[arg(
+            long,
+            global = true,
+            value_name = "SECONDS",
+            default_value_t = 0,
+            value_parser = clap::value_parser!(u32).range(0..=i64::from(MAX_DELAY))
+        )]
+        delay: u32,
         #[command(subcommand)]
         mode: CaptureMode,
+    },
+    /// Run a workflow: a capture and what's done with it, set up in Preferences. This is also the
+    /// command to bind to a key on desktops without global shortcuts for apps.
+    Run {
+        /// The workflow's name, such as region-upload.
+        workflow: String,
     },
     /// Store or remove a secret that uploaders refer to as {secret:NAME}. Secrets are kept in
     /// the system keyring, never in the config file.
@@ -126,6 +142,7 @@ mod tests {
                 notify,
                 no_notify,
                 mode,
+                ..
             }) => (upload, choice(notify, no_notify), mode),
             other => panic!("{other:?}"),
         }
@@ -165,6 +182,35 @@ mod tests {
             capture(&["desktop", "--no-notify", "--notify"]).1,
             Some(true)
         );
+    }
+
+    #[test]
+    fn captures_can_wait() {
+        let delay = |args: &[&str]| {
+            let cli = Cli::try_parse_from([&["tidepool", "capture"], args].concat())?;
+            match cli.command {
+                Some(Command::Capture { delay, .. }) => Ok(delay),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(delay(&["region"]).unwrap(), 0);
+        assert_eq!(delay(&["region", "--delay", "5"]).unwrap(), 5);
+        assert_eq!(delay(&["--delay=60", "window"]).unwrap(), 60);
+        let too_long: Result<u32, clap::Error> = delay(&["region", "--delay", "61"]);
+        assert!(too_long.is_err());
+    }
+
+    #[test]
+    fn workflows_are_run_by_name() {
+        let run = |args: &[&str]| Cli::try_parse_from([&["tidepool", "run"], args].concat());
+        assert_eq!(
+            run(&["two words"]).unwrap().command,
+            Some(Command::Run {
+                workflow: "two words".to_owned()
+            })
+        );
+        assert!(run(&[]).is_err());
+        assert!(run(&["two", "words"]).is_err());
     }
 
     #[test]

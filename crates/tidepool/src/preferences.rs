@@ -6,6 +6,7 @@
 //! read isn't changed at all: the dialog says what's wrong and offers to open it.
 
 use std::{
+    any::Any,
     cell::{Cell, RefCell},
     collections::HashSet,
     path::{Path, PathBuf},
@@ -22,14 +23,17 @@ use tidepool_core::{
     file_name::{self, FileNameTemplate, NameContext},
     output::ImageFormat,
     secrets,
+    workflow::{self, Workflow},
 };
 
 use crate::{
     capture,
     config_file::{self, Naming},
     glib_text,
+    hotkeys::{self, Status},
     runtime::runtime,
     uploader_form::UploaderForm,
+    workflow_form::WorkflowForm,
 };
 
 mod imp {
@@ -40,6 +44,8 @@ mod imp {
     pub struct TidepoolPreferences {
         #[template_child]
         pub general_banner: TemplateChild<adw::Banner>,
+        #[template_child]
+        pub workflows_banner: TemplateChild<adw::Banner>,
         #[template_child]
         pub uploaders_banner: TemplateChild<adw::Banner>,
         #[template_child]
@@ -65,6 +71,18 @@ mod imp {
         #[template_child]
         pub notifications_row: TemplateChild<adw::SwitchRow>,
         #[template_child]
+        pub hotkeys_group: TemplateChild<adw::PreferencesGroup>,
+        #[template_child]
+        pub hotkeys_row: TemplateChild<adw::SwitchRow>,
+        #[template_child]
+        pub sway_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
+        pub hyprland_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
+        pub workflows_group: TemplateChild<adw::PreferencesGroup>,
+        #[template_child]
+        pub no_workflows_row: TemplateChild<adw::ActionRow>,
+        #[template_child]
         pub uploaders_group: TemplateChild<adw::PreferencesGroup>,
         #[template_child]
         pub no_uploaders_row: TemplateChild<adw::ActionRow>,
@@ -76,14 +94,17 @@ mod imp {
         /// The file's text as last read or written, `Some(None)` if there was no file, or `None`
         /// if it couldn't be read. Tells changes made elsewhere from the dialog's own.
         pub text: RefCell<Option<Option<String>>>,
+        pub workflow_rows: RefCell<Vec<WorkflowRow>>,
+        /// Whether the desktop turned out to have no global shortcuts for apps.
+        pub hotkeys_unsupported: Cell<bool>,
         pub uploader_rows: RefCell<Vec<UploaderRow>>,
         /// The names of the secrets stored in the keyring, once it's been read.
         pub stored: RefCell<Option<HashSet<String>>>,
         pub monitor: RefCell<Option<gio::FileMonitor>>,
         /// Set while the widgets are filled in from the config, so that isn't taken for a change.
         pub loading: Cell<bool>,
-        /// The form adding or changing an uploader, while it's open.
-        pub form: RefCell<Option<Rc<UploaderForm>>>,
+        /// The form adding or changing a workflow or an uploader, while it's open.
+        pub form: RefCell<Option<Rc<dyn Any>>>,
     }
 
     #[glib::object_subclass]
@@ -116,11 +137,24 @@ mod imp {
                 dialog.import().await;
             });
             klass.install_action("preferences.add-http", None, |dialog, _, _| {
-                dialog.open_form(UploaderForm::new_http);
+                dialog.open_uploader_form(UploaderForm::new_http);
             });
             klass.install_action("preferences.add-s3", None, |dialog, _, _| {
-                dialog.open_form(UploaderForm::new_s3);
+                dialog.open_uploader_form(UploaderForm::new_s3);
             });
+            klass.install_action("preferences.add-workflow", None, |dialog, _, _| {
+                dialog.open_workflow_form(WorkflowForm::new_workflow);
+            });
+            klass.install_action_async("preferences.copy-sway", None, |dialog, _, _| async move {
+                dialog.copy_bindings(workflow::sway_bindings).await;
+            });
+            klass.install_action_async(
+                "preferences.copy-hyprland",
+                None,
+                |dialog, _, _| async move {
+                    dialog.copy_bindings(workflow::hyprland_bindings).await;
+                },
+            );
         }
 
         fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
@@ -155,6 +189,17 @@ pub struct UploaderRow {
     row: adw::ActionRow,
     switch: gtk::Switch,
     menu: gtk::MenuButton,
+}
+
+/// A workflow's row in the list, with what it was built from.
+#[derive(Debug)]
+pub struct WorkflowRow {
+    workflow: Workflow,
+    row: adw::ActionRow,
+    /// Shows the keys that run it.
+    keys: gtk::Label,
+    /// Has the desktop ask which keys should run it.
+    choose_keys: gio::SimpleAction,
 }
 
 impl Default for TidepoolPreferences {
@@ -197,8 +242,107 @@ impl TidepoolPreferences {
                 }
             }
         ));
-        self.watch();
+        self.setup_hotkeys();
+        imp.monitor.replace(config_file::watch(glib::clone!(
+            #[weak(rename_to = dialog)]
+            self,
+            move || dialog.reload_if_changed()
+        )));
         self.reload();
+    }
+
+    fn setup_hotkeys(&self) {
+        self.imp().hotkeys_row.connect_active_notify(glib::clone!(
+            #[weak(rename_to = dialog)]
+            self,
+            move |row| {
+                if !dialog.imp().loading.get() {
+                    let on = row.is_active();
+                    dialog.edit(|editor| editor.set_hotkeys(on));
+                }
+            }
+        ));
+        let dialog = self.downgrade();
+        hotkeys::connect_status(move |_| match dialog.upgrade() {
+            Some(dialog) => {
+                dialog.show_hotkeys();
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
+        glib::spawn_future_local(glib::clone!(
+            #[weak(rename_to = dialog)]
+            self,
+            async move {
+                dialog
+                    .imp()
+                    .hotkeys_unsupported
+                    .set(!hotkeys::supported().await);
+                dialog.show_hotkeys();
+            }
+        ));
+    }
+
+    /// Shows how the hotkeys are doing, and each workflow's keys.
+    fn show_hotkeys(&self) {
+        let imp = self.imp();
+        let status = self.hotkeys_status();
+        let unsupported = status == Status::Unsupported;
+        let description = match &status {
+            _ if unsupported => Some(
+                "This desktop doesn't offer global shortcuts to apps. Bind the workflows' \
+                 commands to keys in its own settings instead."
+                    .to_owned(),
+            ),
+            Status::Off | Status::Unsupported => None,
+            Status::Asking => Some("Your desktop may ask which keys to use".to_owned()),
+            Status::On(keys) => Some(format!(
+                "{} with Set Shortcut in its menu, or in your desktop's settings.",
+                match keys.is_empty() {
+                    true => "No keys are chosen yet. Choose a workflow's keys",
+                    false => "Change a workflow's keys",
+                }
+            )),
+            Status::Retrying(problem) => Some(format!(
+                "The shortcuts aren't working: {problem}. Trying again soon."
+            )),
+            Status::Failed(problem) => Some(format!("The shortcuts aren't working: {problem}.")),
+        };
+        imp.hotkeys_group
+            .set_description(description.as_deref().map(glib_text).as_deref());
+        // It can still be turned off, if it was on before.
+        imp.hotkeys_row
+            .set_sensitive(!unsupported || imp.hotkeys_row.is_active());
+        imp.sway_row.set_visible(unsupported);
+        imp.hyprland_row.set_visible(unsupported);
+        for row in imp.workflow_rows.borrow().iter() {
+            let keys = match &status {
+                Status::On(keys) => keys.get(&row.workflow.name),
+                _ => None,
+            };
+            let keys = keys.map(|keys| hotkeys::key_label(keys));
+            row.keys
+                .set_label(&glib_text(keys.as_deref().unwrap_or_default()));
+            row.keys.set_visible(keys.is_some());
+            row.choose_keys.set_enabled(matches!(status, Status::On(_)));
+        }
+        if let Some(form) = self.workflow_form() {
+            form.show_keys(&status);
+        }
+    }
+
+    /// How the hotkeys are doing, taking into account what's known about the desktop.
+    fn hotkeys_status(&self) -> Status {
+        match self.imp().hotkeys_unsupported.get() {
+            true => Status::Unsupported,
+            false => hotkeys::status(),
+        }
+    }
+
+    /// The workflow form, if that's the form that's open.
+    fn workflow_form(&self) -> Option<Rc<WorkflowForm>> {
+        let form = self.imp().form.borrow().clone()?;
+        form.downcast::<WorkflowForm>().ok()
     }
 
     /// Connects the file name, format and quality rows. The file name is written when it's
@@ -296,26 +440,6 @@ impl TidepoolPreferences {
             .set_description(Some(&glib_text(&description)));
     }
 
-    /// Reloads when the file changes. The file that's watched is the one a symlink points to,
-    /// since that's the one written.
-    fn watch(&self) {
-        let path = config_file::path();
-        let watched = std::fs::canonicalize(&path).unwrap_or(path);
-        let monitor = gio::File::for_path(&watched)
-            .monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE);
-        match monitor {
-            Ok(monitor) => {
-                monitor.connect_changed(glib::clone!(
-                    #[weak(rename_to = dialog)]
-                    self,
-                    move |_, _, _, _| dialog.reload_if_changed()
-                ));
-                self.imp().monitor.replace(Some(monitor));
-            }
-            Err(err) => tracing::warn!(%err, "could not watch the config file"),
-        }
-    }
-
     fn reload_if_changed(&self) {
         let now = config_file::read().ok();
         if *self.imp().text.borrow() != now {
@@ -358,16 +482,27 @@ impl TidepoolPreferences {
                 "These settings can't be changed until the config file is fixed: {problem}"
             ))
         });
-        for banner in [&*imp.general_banner, &*imp.uploaders_banner] {
+        for banner in [
+            &*imp.general_banner,
+            &*imp.workflows_banner,
+            &*imp.uploaders_banner,
+        ] {
             banner.set_title(title.as_deref().unwrap_or_default());
             banner.set_revealed(problem.is_some());
         }
+        self.set_groups_sensitive(problem.is_none());
+    }
+
+    fn set_groups_sensitive(&self, sensitive: bool) {
+        let imp = self.imp();
         for group in [
             &*imp.general_group,
             &*imp.capture_group,
+            &*imp.hotkeys_group,
+            &*imp.workflows_group,
             &*imp.uploaders_group,
         ] {
-            group.set_sensitive(problem.is_none());
+            group.set_sensitive(sensitive);
         }
     }
 
@@ -405,11 +540,210 @@ impl TidepoolPreferences {
         self.show_file_name_example();
         imp.confirm_region_row.set_active(general.confirm_region);
         imp.notifications_row.set_active(general.notifications);
+        imp.hotkeys_row.set_active(general.hotkeys);
         imp.loading.set(false);
+        let shows_workflows = imp
+            .workflow_rows
+            .borrow()
+            .iter()
+            .map(|row| &row.workflow)
+            .eq(&config.workflows);
+        if !shows_workflows {
+            self.show_workflows(&config.workflows);
+        }
+        imp.no_workflows_row
+            .set_visible(config.workflows.is_empty());
         if !self.shows_uploaders(config) {
             self.show_uploaders(config);
         }
         imp.config.replace(Some(config.clone()));
+    }
+
+    fn show_workflows(&self, workflows: &[Workflow]) {
+        let imp = self.imp();
+        for row in imp.workflow_rows.take() {
+            imp.workflows_group.remove(&row.row);
+        }
+        let rows: Vec<WorkflowRow> = workflows
+            .iter()
+            .map(|workflow| self.workflow_row(workflow))
+            .collect();
+        for row in &rows {
+            imp.workflows_group.add(&row.row);
+        }
+        imp.workflow_rows.replace(rows);
+        self.show_hotkeys();
+    }
+
+    fn workflow_row(&self, workflow: &Workflow) -> WorkflowRow {
+        let row = adw::ActionRow::builder()
+            .title(glib_text(&workflow.name))
+            .subtitle(workflow.summary())
+            .use_markup(false)
+            .build();
+        let keys = gtk::Label::builder()
+            .css_classes(["dim-label"])
+            .visible(false)
+            .build();
+        row.add_suffix(&keys);
+
+        let actions = gio::SimpleActionGroup::new();
+        let choose_keys = add_action(
+            &actions,
+            "choose-keys",
+            false,
+            glib::clone!(
+                #[weak(rename_to = dialog)]
+                self,
+                #[strong(rename_to = name)]
+                workflow.name,
+                move || {
+                    let name = name.clone();
+                    glib::spawn_future_local(async move { dialog.choose_keys(&name).await });
+                }
+            ),
+        );
+        add_action(
+            &actions,
+            "copy-command",
+            true,
+            glib::clone!(
+                #[weak(rename_to = dialog)]
+                self,
+                #[strong(rename_to = command)]
+                workflow.command(),
+                move || {
+                    let command = command.clone();
+                    glib::spawn_future_local(async move {
+                        dialog.copy_text(&command, "Command copied").await;
+                    });
+                }
+            ),
+        );
+        add_action(
+            &actions,
+            "remove",
+            true,
+            glib::clone!(
+                #[weak(rename_to = dialog)]
+                self,
+                #[strong(rename_to = name)]
+                workflow.name,
+                move || {
+                    let name = name.clone();
+                    glib::spawn_future_local(async move { dialog.remove_workflow(&name).await });
+                }
+            ),
+        );
+        add_action(
+            &actions,
+            "edit",
+            true,
+            glib::clone!(
+                #[weak(rename_to = dialog)]
+                self,
+                #[strong]
+                workflow,
+                move || dialog.open_workflow_form(|| WorkflowForm::existing(&workflow))
+            ),
+        );
+        row.insert_action_group("workflow", Some(&actions));
+        let menu = gio::Menu::new();
+        menu.append(Some("_Set Shortcut…"), Some("workflow.choose-keys"));
+        menu.append(Some("_Copy Command"), Some("workflow.copy-command"));
+        let removal = gio::Menu::new();
+        removal.append(Some("_Remove…"), Some("workflow.remove"));
+        menu.append_section(None, &removal);
+        row.add_suffix(&more_button(&menu));
+        row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+        row.set_activatable(true);
+        row.set_action_name(Some("workflow.edit"));
+        WorkflowRow {
+            workflow: workflow.clone(),
+            row,
+            keys,
+            choose_keys,
+        }
+    }
+
+    /// Has the desktop ask which keys should run `name`. If that means it forgets the ones it
+    /// has, the user is asked first, since cancelling the desktop's dialog would lose them.
+    async fn choose_keys(&self, name: &str) {
+        if let Status::On(keys) = self.hotkeys_status() {
+            let names: Vec<String> = self
+                .imp()
+                .workflow_rows
+                .borrow()
+                .iter()
+                .map(|row| row.workflow.name.clone())
+                .collect();
+            if hotkeys::choosing_forgets(name, &names, &keys) {
+                let alert = adw::AlertDialog::new(
+                    Some(&glib_text(&format!("Change the Keys for “{name}”?"))),
+                    Some(&glib_text(&format!(
+                        "Every workflow has keys, so your desktop has to forget {} before it asks \
+                         for new ones. If you cancel its dialog, “{name}” will have no keys.",
+                        hotkeys::key_label(&keys[name])
+                    ))),
+                );
+                alert.add_responses(&[("cancel", "_Cancel"), ("change", "C_hange")]);
+                alert.set_default_response(Some("cancel"));
+                alert.set_close_response("cancel");
+                if alert.choose_future(Some(self)).await != "change" {
+                    return;
+                }
+            }
+        }
+        hotkeys::choose_keys(name);
+    }
+
+    async fn remove_workflow(&self, name: &str) {
+        let body = match hotkeys::status() {
+            Status::On(keys) if keys.contains_key(name) => "Its keys won't do anything any more.",
+            _ => "It can't be run any more.",
+        };
+        if self
+            .confirm_removal(&format!("Remove “{name}”?"), body)
+            .await
+            && self.edit(|editor| editor.remove_workflow(name)).is_some()
+        {
+            self.toast(&format!("Removed “{name}”"));
+        }
+    }
+
+    /// Asks before removing something. Returns whether the user agreed.
+    async fn confirm_removal(&self, heading: &str, body: &str) -> bool {
+        let alert = adw::AlertDialog::new(Some(&glib_text(heading)), Some(body));
+        alert.add_responses(&[("cancel", "_Cancel"), ("remove", "_Remove")]);
+        alert.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+        alert.set_default_response(Some("cancel"));
+        alert.set_close_response("cancel");
+        alert.choose_future(Some(self)).await == "remove"
+    }
+
+    /// Copies lines that bind the workflows to keys in a compositor's config.
+    async fn copy_bindings(&self, bindings: fn(&[Workflow]) -> String) {
+        let workflows = self
+            .imp()
+            .config
+            .borrow()
+            .as_ref()
+            .map(|config| config.workflows.clone());
+        if let Some(workflows) = workflows {
+            self.copy_text(&bindings(&workflows), "Lines copied").await;
+        }
+    }
+
+    async fn copy_text(&self, text: &str, done: &str) {
+        let app = self
+            .window()
+            .and_then(|window| window.application())
+            .and_downcast::<adw::Application>();
+        let Some(app) = app else { return };
+        match capture::copy_text_from_window(&app, text).await {
+            Ok(()) => self.toast(done),
+            Err(reason) => self.report("It Wasn't Copied", &reason),
+        }
     }
 
     fn shows_uploaders(&self, config: &Config) -> bool {
@@ -515,13 +849,7 @@ impl TidepoolPreferences {
         let removal = gio::Menu::new();
         removal.append(Some("_Remove…"), Some("uploader.remove"));
         menu.append_section(None, &removal);
-        let menu_button = gtk::MenuButton::builder()
-            .icon_name("view-more-symbolic")
-            .menu_model(&menu)
-            .valign(gtk::Align::Center)
-            .tooltip_text("More Options")
-            .css_classes(["flat"])
-            .build();
+        let menu_button = more_button(&menu);
         row.add_suffix(&menu_button);
 
         add_action(
@@ -608,18 +936,11 @@ impl TidepoolPreferences {
         &self,
         change: impl FnOnce(&mut ConfigEditor) -> Result<(), ConfigError>,
     ) -> Option<Config> {
-        let changed = (|| -> anyhow::Result<(String, Config)> {
-            let text = config_file::read()?;
-            let mut editor = ConfigEditor::new(text.as_deref())?;
-            change(&mut editor)?;
-            let (text, config) = editor.finish()?;
-            config_file::write(&text)?;
-            Ok((text, config))
-        })();
-        match changed {
+        match config_file::edit(change) {
             Ok((text, config)) => {
                 self.imp().text.replace(Some(Some(text)));
                 self.show(&config);
+                hotkeys::refresh();
                 Some(config)
             }
             Err(err) => {
@@ -647,17 +968,14 @@ impl TidepoolPreferences {
     }
 
     async fn remove_uploader(&self, name: &str) {
-        let alert = adw::AlertDialog::new(
-            Some(&glib_text(&format!("Remove “{name}”?"))),
-            Some(
-                "Uploads won't go to it any more. Secrets that only it uses are removed from the keyring too.",
-            ),
-        );
-        alert.add_responses(&[("cancel", "_Cancel"), ("remove", "_Remove")]);
-        alert.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
-        alert.set_default_response(Some("cancel"));
-        alert.set_close_response("cancel");
-        if alert.choose_future(Some(self)).await != "remove" {
+        let confirmed = self
+            .confirm_removal(
+                &format!("Remove “{name}”?"),
+                "Uploads won't go to it any more. Secrets that only it uses are removed from the \
+                 keyring too.",
+            )
+            .await;
+        if !confirmed {
             return;
         }
 
@@ -724,23 +1042,17 @@ impl TidepoolPreferences {
             .map(UploaderConfig::settings);
         match settings {
             Some(settings) => {
-                self.open_form(move || UploaderForm::existing(settings));
+                self.open_uploader_form(move || UploaderForm::existing(settings));
             }
             None => self.reload(),
         }
     }
 
-    fn open_form(&self, build: impl FnOnce() -> Rc<UploaderForm>) {
-        let imp = self.imp();
-        if imp.form.borrow().is_some() {
+    fn open_uploader_form(&self, build: impl FnOnce() -> Rc<UploaderForm>) {
+        if self.imp().form.borrow().is_some() {
             return;
         }
         let form = build();
-        form.cancel_button.connect_clicked(glib::clone!(
-            #[weak(rename_to = dialog)]
-            self,
-            move |_| dialog.close_form()
-        ));
         let weak = Rc::downgrade(&form);
         form.save_button.connect_clicked(glib::clone!(
             #[weak(rename_to = dialog)]
@@ -752,9 +1064,71 @@ impl TidepoolPreferences {
                 }
             }
         ));
-        self.push_subpage(&form.page);
+        self.show_form(&form.page, &form.cancel_button, form.clone());
+    }
+
+    fn open_workflow_form(&self, build: impl FnOnce() -> Rc<WorkflowForm>) {
+        if self.imp().form.borrow().is_some() {
+            return;
+        }
+        let form = build();
+        form.show_keys(&self.hotkeys_status());
+        if let Some(name) = form.original.clone() {
+            form.keys_button.connect_clicked(glib::clone!(
+                #[weak(rename_to = dialog)]
+                self,
+                move |_| {
+                    let name = name.clone();
+                    glib::spawn_future_local(async move { dialog.choose_keys(&name).await });
+                }
+            ));
+        }
+        let weak = Rc::downgrade(&form);
+        form.save_button.connect_clicked(glib::clone!(
+            #[weak(rename_to = dialog)]
+            self,
+            move |_| {
+                if let Some(form) = weak.upgrade() {
+                    dialog.save_workflow(&form);
+                }
+            }
+        ));
+        self.show_form(&form.page, &form.cancel_button, form.clone());
+    }
+
+    /// Shows a form's page, keeping `form` until it closes.
+    fn show_form(&self, page: &adw::NavigationPage, cancel: &gtk::Button, form: Rc<dyn Any>) {
+        cancel.connect_clicked(glib::clone!(
+            #[weak(rename_to = dialog)]
+            self,
+            move |_| dialog.close_form()
+        ));
+        self.push_subpage(page);
         self.set_can_close(false);
-        imp.form.replace(Some(form));
+        self.imp().form.replace(Some(form));
+    }
+
+    fn save_workflow(&self, form: &WorkflowForm) {
+        let workflow = match form.answer() {
+            Ok(workflow) => workflow,
+            Err(problem) => return form.show_problem(Some(&problem)),
+        };
+        let change = |editor: &mut ConfigEditor| match &form.original {
+            Some(name) => editor.update_workflow(name, &workflow),
+            None => editor.add_workflow(&workflow),
+        };
+        if let Err(err) = config_file::try_edit(change) {
+            return form.show_problem(Some(&first_line(&format!("{err:#}"))));
+        }
+        form.show_problem(None);
+        if self.edit(change).is_some() {
+            self.close_form();
+            let verb = match form.original {
+                Some(_) => "Saved",
+                None => "Added",
+            };
+            self.toast(&format!("{verb} “{}”", workflow.name));
+        }
     }
 
     fn close_form(&self) {
@@ -775,13 +1149,7 @@ impl TidepoolPreferences {
             Some(name) => editor.update_uploader(name, &answer.settings),
             None => editor.add_uploader(&answer.settings),
         };
-        let tried = (|| -> anyhow::Result<()> {
-            let mut editor = ConfigEditor::new(config_file::read()?.as_deref())?;
-            change(&mut editor)?;
-            editor.finish()?;
-            Ok(())
-        })();
-        if let Err(err) = tried {
+        if let Err(err) = config_file::try_edit(change) {
             return form.show_problem(Some(&first_line(&format!("{err:#}"))));
         }
         form.show_problem(None);
@@ -872,14 +1240,7 @@ impl TidepoolPreferences {
         };
 
         // Nothing else may change the file while the import does.
-        let imp = self.imp();
-        for group in [
-            &*imp.general_group,
-            &*imp.capture_group,
-            &*imp.uploaders_group,
-        ] {
-            group.set_sensitive(false);
-        }
+        self.set_groups_sensitive(false);
         let imported = runtime()
             .spawn(config_file::import(path, Naming::Unique))
             .await;
@@ -992,16 +1353,28 @@ impl TidepoolPreferences {
     }
 }
 
+/// A button that opens a row's menu.
+fn more_button(menu: &gio::Menu) -> gtk::MenuButton {
+    gtk::MenuButton::builder()
+        .icon_name("view-more-symbolic")
+        .menu_model(menu)
+        .valign(gtk::Align::Center)
+        .tooltip_text("More Options")
+        .css_classes(["flat"])
+        .build()
+}
+
 fn add_action(
     group: &gio::SimpleActionGroup,
     name: &str,
     enabled: bool,
     activate: impl Fn() + 'static,
-) {
+) -> gio::SimpleAction {
     let action = gio::SimpleAction::new(name, None);
     action.set_enabled(enabled);
     action.connect_activate(move |_, _| activate());
     group.add_action(&action);
+    action
 }
 
 /// The secrets an uploader refers to, each once, in the order they appear.

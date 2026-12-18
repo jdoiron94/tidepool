@@ -5,11 +5,13 @@
 //! Uploaders are picked by name, which is unique, rather than by position, so a change made by
 //! hand while the settings window is open can't make it change the wrong uploader. Changing an
 //! uploader's settings only touches the ones that changed: a setting written out at its default
-//! stays written, and a comment after a value stays when the value changes.
+//! stays written, and a comment after a value stays when the value changes. Workflows work the same
+//! way, except that the default ones aren't in the file: the first change to a workflow writes them
+//! all, with that change made.
 
 use std::collections::BTreeMap;
 
-use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, TableLike, Value, value};
+use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, TableLike, Value, value};
 
 use super::{
     Config, ConfigError, DEFAULT_RETRIES, DEFAULT_TIMEOUT, UploaderKind, UploaderSettings, VERSION,
@@ -17,7 +19,12 @@ use super::{
 use crate::{
     output::ImageFormat,
     upload::{HttpConfig, S3Config},
+    workflow::Workflow,
 };
+
+/// The key the workflows are under, and what one is called.
+const WORKFLOWS: (&str, &str) = ("workflows", "workflow");
+const UPLOADERS: (&str, &str) = ("uploaders", "uploader");
 
 /// A config file being changed.
 #[derive(Debug, Clone)]
@@ -87,10 +94,74 @@ impl ConfigEditor {
         Ok(())
     }
 
+    pub fn set_hotkeys(&mut self, on: bool) -> Result<(), ConfigError> {
+        self.general()?.insert("hotkeys", value(on));
+        Ok(())
+    }
+
+    /// Adds a workflow after the others.
+    pub fn add_workflow(&mut self, workflow: &Workflow) -> Result<(), ConfigError> {
+        self.write_default_workflows();
+        self.push_workflow(workflow)
+    }
+
+    /// Changes the workflow called `name`, which may include its name.
+    pub fn update_workflow(&mut self, name: &str, workflow: &Workflow) -> Result<(), ConfigError> {
+        self.write_default_workflows();
+        let table = self.table(WORKFLOWS, name)?;
+        apply(table, workflow_fields(workflow));
+        Ok(())
+    }
+
+    pub fn remove_workflow(&mut self, name: &str) -> Result<(), ConfigError> {
+        self.write_default_workflows();
+        let index = self.index_of(WORKFLOWS, name)?;
+        let workflows = self.tables(WORKFLOWS)?;
+        workflows.remove(index);
+        if workflows.is_empty() {
+            // Without the key, the default workflows would come back.
+            self.doc.insert("workflows", value(Array::new()));
+        }
+        Ok(())
+    }
+
+    /// Writes the default workflows out, if the file doesn't mention workflows yet.
+    fn write_default_workflows(&mut self) {
+        if !self.doc.contains_key("workflows") {
+            for workflow in Workflow::defaults() {
+                self.push_workflow(&workflow)
+                    .expect("there's nothing in the way");
+            }
+        }
+    }
+
+    fn push_workflow(&mut self, workflow: &Workflow) -> Result<(), ConfigError> {
+        let mut table = Table::new();
+        apply(&mut table, workflow_fields(workflow));
+        self.push(WORKFLOWS, table)
+    }
+
+    /// Adds a table to the end of a list, starting the list if there's none.
+    fn push(&mut self, list: (&str, &str), table: Table) -> Result<(), ConfigError> {
+        let empty = match self.doc.get(list.0) {
+            None => true,
+            Some(item) => item.as_array().is_some_and(Array::is_empty),
+        };
+        if empty {
+            self.doc.remove(list.0);
+            let mut tables = ArrayOfTables::new();
+            tables.push(table);
+            self.doc.insert(list.0, Item::ArrayOfTables(tables));
+        } else {
+            self.tables(list)?.push(table);
+        }
+        Ok(())
+    }
+
     /// Turns an uploader on or off. On is the default, so it's written by leaving the setting
     /// out.
     pub fn set_enabled(&mut self, name: &str, enabled: bool) -> Result<(), ConfigError> {
-        let table = self.uploader(name)?;
+        let table = self.table(UPLOADERS, name)?;
         match enabled {
             true => drop(table.remove("enabled")),
             false => table["enabled"] = value(false),
@@ -99,8 +170,8 @@ impl ConfigEditor {
     }
 
     pub fn move_uploader(&mut self, name: &str, direction: Direction) -> Result<(), ConfigError> {
-        let from = self.index_of(name)?;
-        let uploaders = self.uploaders()?;
+        let from = self.index_of(UPLOADERS, name)?;
+        let uploaders = self.tables(UPLOADERS)?;
         let to = match direction {
             Direction::Up => from.checked_sub(1),
             Direction::Down => Some(from + 1).filter(|to| *to < uploaders.len()),
@@ -122,16 +193,7 @@ impl ConfigEditor {
         table.insert("name", value(&settings.name));
         table.insert("type", value(settings.kind.type_name()));
         apply(&mut table, fields(settings));
-        let root = self.doc.as_table_mut();
-        match root.get_mut("uploaders") {
-            None => {
-                let mut uploaders = ArrayOfTables::new();
-                uploaders.push(table);
-                root.insert("uploaders", Item::ArrayOfTables(uploaders));
-            }
-            Some(_) => self.uploaders()?.push(table),
-        }
-        Ok(())
+        self.push(UPLOADERS, table)
     }
 
     /// Changes the settings of the uploader called `name`, which may include its name. Its type
@@ -141,7 +203,7 @@ impl ConfigEditor {
         name: &str,
         settings: &UploaderSettings,
     ) -> Result<(), ConfigError> {
-        let table = self.uploader(name)?;
+        let table = self.table(UPLOADERS, name)?;
         let kind = settings.kind.type_name();
         if table.get("type").and_then(Item::as_str) != Some(kind) {
             return Err(ConfigError::Edit(format!(
@@ -153,8 +215,8 @@ impl ConfigEditor {
     }
 
     pub fn remove_uploader(&mut self, name: &str) -> Result<(), ConfigError> {
-        let index = self.index_of(name)?;
-        let uploaders = self.uploaders()?;
+        let index = self.index_of(UPLOADERS, name)?;
+        let uploaders = self.tables(UPLOADERS)?;
         uploaders.remove(index);
         if uploaders.is_empty() {
             self.doc.remove("uploaders");
@@ -183,25 +245,29 @@ impl ConfigEditor {
             .ok_or_else(|| ConfigError::Edit("`general` isn't a table".to_owned()))
     }
 
-    fn uploaders(&mut self) -> Result<&mut ArrayOfTables, ConfigError> {
+    fn tables(&mut self, (key, noun): (&str, &str)) -> Result<&mut ArrayOfTables, ConfigError> {
         self.doc
-            .get_mut("uploaders")
+            .get_mut(key)
             .and_then(Item::as_array_of_tables_mut)
             .ok_or_else(|| {
-                ConfigError::Edit("the uploaders aren't written as [[uploaders]] tables".to_owned())
+                ConfigError::Edit(format!("the {noun}s aren't written as [[{key}]] tables"))
             })
     }
 
-    fn index_of(&mut self, name: &str) -> Result<usize, ConfigError> {
-        self.uploaders()?
+    fn index_of(&mut self, list: (&str, &str), name: &str) -> Result<usize, ConfigError> {
+        self.tables(list)?
             .iter()
             .position(|table| table.get("name").and_then(Item::as_str) == Some(name))
-            .ok_or_else(|| ConfigError::Edit(format!("there's no uploader called “{name}”")))
+            .ok_or_else(|| ConfigError::Edit(format!("there's no {} called “{name}”", list.1)))
     }
 
-    fn uploader(&mut self, name: &str) -> Result<&mut Table, ConfigError> {
-        let index = self.index_of(name)?;
-        Ok(self.uploaders()?.get_mut(index).expect("index_of found it"))
+    /// The table in `list` with this name.
+    fn table(&mut self, list: (&str, &str), name: &str) -> Result<&mut Table, ConfigError> {
+        let index = self.index_of(list, name)?;
+        Ok(self
+            .tables(list)?
+            .get_mut(index)
+            .expect("index_of found it"))
     }
 }
 
@@ -321,7 +387,31 @@ fn fields(settings: &UploaderSettings) -> Vec<(&'static str, Field<'_>)> {
     fields
 }
 
-/// Writes the fields into an uploader's table, touching only what changed. Settings that aren't
+/// A workflow's settings, in the order a new one's are written.
+fn workflow_fields(workflow: &Workflow) -> Vec<(&'static str, Field<'static>)> {
+    let steps: Array = workflow
+        .steps()
+        .into_iter()
+        .map(|step| step.name())
+        .collect();
+    vec![
+        ("name", Field::Value(workflow.name.as_str().into())),
+        ("mode", Field::Value(workflow.mode.name().into())),
+        (
+            "delay",
+            Field::defaulted(i64::from(workflow.delay), workflow.delay == 0),
+        ),
+        (
+            "confirm",
+            workflow
+                .confirm
+                .map_or(Field::Absent, |confirm| Field::Value(confirm.into())),
+        ),
+        ("steps", Field::Value(steps.into())),
+    ]
+}
+
+/// Writes the fields into an uploader's or workflow's table, touching only what changed. Settings that aren't
 /// fields, such as `enabled`, are left alone.
 fn apply(table: &mut Table, fields: Vec<(&str, Field<'_>)>) {
     for (key, field) in fields {
@@ -388,12 +478,16 @@ fn set_map(table: &mut Table, key: &str, map: &BTreeMap<String, String>) {
     }
 }
 
-/// Whether two values mean the same, however they're written.
+/// Whether two values mean the same, however they're written. The only lists are workflows' steps,
+/// whose order doesn't matter.
 fn same_value(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::String(a), Value::String(b)) => a.value() == b.value(),
         (Value::Integer(a), Value::Integer(b)) => a.value() == b.value(),
         (Value::Boolean(a), Value::Boolean(b)) => a.value() == b.value(),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().all(|a| b.iter().any(|b| same_value(a, b)))
+        }
         _ => false,
     }
 }
@@ -794,5 +888,128 @@ X-Album = "shots"
         let mut editor = ConfigEditor::new(Some(text)).unwrap();
         let err = editor.remove_uploader("a").unwrap_err().to_string();
         assert!(err.contains("[[uploaders]]"), "{err}");
+    }
+
+    const WORKFLOW_FILE: &str = r#"version = 1
+
+[[workflows]]
+name = "one"
+mode = "region"
+steps = ["notify", "copy-image", "save"] # in my order
+
+# For the wiki.
+[[workflows]]
+name = "two"
+mode = "window"
+steps = ["upload", "copy-link"]
+
+[[uploaders]]
+name = "a"
+type = "http"
+request_url = "https://a.example/"
+"#;
+
+    fn workflow_names(text: &str) -> Vec<String> {
+        let config = Config::parse(text).unwrap();
+        config.workflows.into_iter().map(|w| w.name).collect()
+    }
+
+    #[test]
+    fn workflows_are_added_changed_and_removed() {
+        let mut editor = ConfigEditor::new(Some(WORKFLOW_FILE)).unwrap();
+        let config = Config::parse(WORKFLOW_FILE).unwrap();
+        // Nothing changed, so neither does the file, even though the steps are out of order.
+        for workflow in &config.workflows {
+            editor.update_workflow(&workflow.name, workflow).unwrap();
+        }
+        assert_eq!(editor.finish().unwrap().0, WORKFLOW_FILE);
+
+        let mut changed = config.workflows[0].clone();
+        changed.name = "first".to_owned();
+        changed.delay = 5;
+        changed.confirm = Some(true);
+        changed.notify = false;
+        editor.update_workflow("one", &changed).unwrap();
+        let added = Workflow::new("three");
+        editor.add_workflow(&added).unwrap();
+        let (text, config) = editor.finish().unwrap();
+        assert_eq!(config.workflows[0], changed);
+        assert_eq!(config.workflows[2], added);
+        assert_eq!(
+            text,
+            r#"version = 1
+
+[[workflows]]
+name = "first"
+mode = "region"
+steps = ["save", "copy-image"] # in my order
+delay = 5
+confirm = true
+
+# For the wiki.
+[[workflows]]
+name = "two"
+mode = "window"
+steps = ["upload", "copy-link"]
+
+[[workflows]]
+name = "three"
+mode = "region"
+steps = ["save", "copy-image", "notify"]
+
+[[uploaders]]
+name = "a"
+type = "http"
+request_url = "https://a.example/"
+"#
+        );
+
+        editor.remove_workflow("two").unwrap();
+        let text = editor.finish().unwrap().0;
+        assert_eq!(workflow_names(&text), ["first", "three"]);
+        assert!(!text.contains("wiki"), "{text}");
+        assert!(editor.remove_workflow("two").is_err());
+    }
+
+    #[test]
+    fn the_first_change_to_a_workflow_writes_the_default_ones() {
+        let mut editor = ConfigEditor::new(Some(FILE)).unwrap();
+        editor.add_workflow(&Workflow::new("mine")).unwrap();
+        let (text, config) = editor.finish().unwrap();
+        let mut expected = Workflow::defaults();
+        expected.push(Workflow::new("mine"));
+        assert_eq!(config.workflows, expected);
+        assert!(text.starts_with(FILE), "{text}");
+
+        let mut editor = ConfigEditor::new(None).unwrap();
+        editor.remove_workflow("window-save").unwrap();
+        let names = workflow_names(&editor.finish().unwrap().0);
+        assert_eq!(names.len(), expected.len() - 2);
+        assert!(!names.contains(&"window-save".to_owned()));
+    }
+
+    #[test]
+    fn removing_every_workflow_doesnt_bring_the_default_ones_back() {
+        let mut editor = ConfigEditor::new(Some(WORKFLOW_FILE)).unwrap();
+        editor.remove_workflow("one").unwrap();
+        editor.remove_workflow("two").unwrap();
+        let (text, config) = editor.finish().unwrap();
+        assert!(config.workflows.is_empty(), "{text}");
+        // The file can still be added to.
+        let mut editor = ConfigEditor::new(Some(&text)).unwrap();
+        editor.add_workflow(&Workflow::new("again")).unwrap();
+        editor.set_hotkeys(true).unwrap();
+        let (text, config) = editor.finish().unwrap();
+        assert_eq!(workflow_names(&text), ["again"]);
+        assert!(config.general.hotkeys);
+        assert_eq!(config.uploaders.len(), 1);
+    }
+
+    #[test]
+    fn workflows_need_their_own_name() {
+        let mut editor = ConfigEditor::new(None).unwrap();
+        editor.add_workflow(&Workflow::new("region-save")).unwrap();
+        let err = editor.finish().unwrap_err().to_string();
+        assert!(err.contains("same name"), "{err}");
     }
 }

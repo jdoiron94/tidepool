@@ -1,15 +1,18 @@
-//! Capture workflows: capture the desktop and keep the part the mode asks for, or capture a
-//! window, then save it and copy it to the clipboard, or upload it and copy the link.
+//! Running captures: capture the desktop and keep the part the mode asks for, or capture a window,
+//! then save, copy and upload it as the workflow says (ADR-0014). Hotkeys, `tidepool run` and
+//! `tidepool capture` all end up here.
 //!
 //! Captures are named and saved as Preferences say. The clipboard always gets a PNG, whatever
 //! format the capture is saved in (ADR-0012). Each capture is added to the history, and its
-//! upload recorded there (ADR-0013). Until workflows exist (ADR-0003), uploading is chosen with
-//! `--upload`.
+//! upload recorded there (ADR-0013). A capture that isn't saved to the save folder keeps its image
+//! with the history instead.
 
 use std::{
+    cell::Cell,
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
 use anyhow::Context as _;
@@ -19,14 +22,17 @@ use tidepool_capture::{
     CaptureBackend, CaptureError, DesktopImage, MonitorImage, MonitorLayout, PortalBackend, Rect,
 };
 use tidepool_core::{
+    config::General,
     file_name::{FileNameTemplate, LocalTime, NameContext},
     output::{self, ImageFormat},
     upload::{Deletion, Success},
+    workflow::{CaptureMode, ToCopy, Workflow},
 };
 use tokio::sync::oneshot;
 
 use crate::{
     clipboard::{Clipboard, Offer},
+    config_file,
     flash::Flash,
     glib_text, history, notify,
     runtime::runtime,
@@ -50,31 +56,108 @@ pub enum Mode {
 }
 
 impl Mode {
+    /// `mode`, with a region waiting for Enter if `confirm`.
+    pub fn new(mode: CaptureMode, confirm: bool) -> Self {
+        match mode {
+            CaptureMode::Region if confirm => Self::Region(CaptureOn::Enter),
+            CaptureMode::Region => Self::Region(CaptureOn::Release),
+            CaptureMode::Window => Self::Window,
+            CaptureMode::Monitor => Self::Monitor,
+            CaptureMode::Desktop => Self::Desktop,
+        }
+    }
+
     /// What `{mode}` gives in a file name.
     fn name(self) -> &'static str {
         match self {
-            Self::Region(_) => "region",
-            Self::Desktop => "desktop",
-            Self::Monitor => "monitor",
-            Self::Window => "window",
+            Self::Region(_) => CaptureMode::Region,
+            Self::Desktop => CaptureMode::Desktop,
+            Self::Monitor => CaptureMode::Monitor,
+            Self::Window => CaptureMode::Window,
         }
+        .name()
     }
 }
 
-/// What to do with a capture.
+/// What to capture and what to do with it.
 #[derive(Debug, Clone)]
 pub struct Options {
-    /// Upload it, and copy the link instead of the image.
+    pub mode: Mode,
+    /// How long to wait first.
+    pub delay: Duration,
     pub upload: bool,
-    /// Show a desktop notification when it's done.
-    pub notify: bool,
-    /// Where to save it.
-    pub save_folder: PathBuf,
+    pub copy: ToCopy,
+    pub notify: notify::When,
+    /// Where to save it, or `None` to only keep it in the history.
+    pub save_folder: Option<PathBuf>,
     /// What to name it.
     pub file_name: FileNameTemplate,
     pub format: ImageFormat,
     /// From 1 to 100, for the lossy formats.
     pub quality: u8,
+}
+
+impl Options {
+    /// What `workflow` does, with the general settings for the rest.
+    pub fn for_workflow(workflow: &Workflow, general: &General) -> Self {
+        Self {
+            mode: Mode::new(
+                workflow.mode,
+                workflow.confirm.unwrap_or(general.confirm_region),
+            ),
+            delay: Duration::from_secs(workflow.delay.into()),
+            upload: workflow.upload,
+            copy: workflow.copy,
+            // A workflow run by a hotkey has nowhere else to say that something went wrong.
+            notify: match (general.notifications, workflow.notify) {
+                (false, _) => notify::When::Never,
+                (true, true) => notify::When::Always,
+                (true, false) => notify::When::Problems,
+            },
+            save_folder: workflow.save.then(|| config_file::save_folder(general)),
+            file_name: general.file_name.clone(),
+            format: general.format,
+            quality: general.quality,
+        }
+    }
+
+    /// What the workflow called `name` does, as the config is now.
+    pub fn for_workflow_called(name: &str) -> anyhow::Result<Self> {
+        let config = config_file::load()?;
+        let workflow = config.workflow(name).with_context(|| {
+            let names: Vec<&str> = config.workflows.iter().map(|w| w.name.as_str()).collect();
+            match names.is_empty() {
+                true => format!("there's no workflow called “{name}”; none are set up"),
+                false => format!(
+                    "there's no workflow called “{name}”; the workflows are: {}",
+                    names.join(", ")
+                ),
+            }
+        })?;
+        Ok(Self::for_workflow(workflow, &config.general))
+    }
+}
+
+thread_local! {
+    static CAPTURING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Held while a capture is being taken, since there can only be one at a time. It's let go before
+/// the capture is uploaded, so a slow upload doesn't hold up the next capture.
+pub struct Capturing(());
+
+impl Capturing {
+    /// Starts a capture, unless one is being taken already.
+    pub fn begin() -> Option<Self> {
+        // Not `then_some`, which would make and drop a guard, ending the other capture's turn.
+        (!CAPTURING.replace(true)).then(|| Self(()))
+    }
+}
+
+impl Drop for Capturing {
+    fn drop(&mut self) {
+        CAPTURING.set(false);
+    }
 }
 
 /// A capture encoded in the format it's saved in.
@@ -94,38 +177,61 @@ struct Saved {
     entry: Option<i64>,
 }
 
-/// How a capture ended. Wherever a capture was taken, it was saved at `path`, and `not_copied`
-/// says why nothing is on the clipboard, if nothing is.
+/// What a capture left on the clipboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Left {
+    Image,
+    Link,
+    /// Nothing was meant to be copied.
+    Nothing,
+    /// It couldn't be copied, for this reason.
+    Failed(String),
+}
+
+/// How a capture ended. Wherever a capture was taken, its image is at `path`.
 #[derive(Debug)]
 pub enum Outcome {
-    /// The image was copied.
     Saved {
         path: PathBuf,
-        not_copied: Option<String>,
+        left: Left,
     },
-    /// The capture was uploaded and its link copied.
     Uploaded {
         path: PathBuf,
         success: Success,
-        not_copied: Option<String>,
+        left: Left,
     },
-    /// Every upload failed, so the image was copied instead.
+    /// Every upload failed.
     UploadFailed {
         path: PathBuf,
         error: String,
-        not_copied: Option<String>,
+        left: Left,
     },
     Cancelled,
+}
+
+/// What an upload does with the clipboard.
+enum CopyAfter {
+    /// Copy the link, or the image if every upload fails.
+    LinkOrImage,
+    /// Copy the link, and nothing if every upload fails.
+    Link,
+    /// Leave the clipboard as it is, with this on it.
+    Leave(Left),
 }
 
 /// A copy made, or the reason it couldn't be.
 type Copied = Result<Offer, String>;
 
+/// Takes a capture and does what `options` say with it.
 pub async fn capture(
     app: &adw::Application,
-    mode: Mode,
     options: Options,
+    capturing: Capturing,
 ) -> anyhow::Result<Outcome> {
+    if !options.delay.is_zero() {
+        glib::timeout_future(options.delay).await;
+    }
+    let mode = options.mode;
     let display = gdk::Display::default().context("there is no display to capture")?;
     let monitors = monitors(&display);
     anyhow::ensure!(!monitors.is_empty(), "no monitors are connected");
@@ -138,8 +244,8 @@ pub async fn capture(
 
     // Everything is captured before any Tidepool window opens, so the user's windows are shown as
     // they were, still focused. The copy is made while a Tidepool window has focus, and that
-    // window closes straight away. An upload copies its link once it's done instead.
-    let copy_image = !options.upload;
+    // window closes straight away. An upload's link is copied once it's done instead.
+    let copy_image = options.copy == ToCopy::Image;
     let (image, copied) = match mode {
         Mode::Region(capture_on) => {
             let frames = capture_desktop(backend).await?.split(&layouts)?;
@@ -182,6 +288,7 @@ pub async fn capture(
             (image, copied)
         }
     };
+    drop(capturing);
 
     let taken = glib::DateTime::now_local()?;
     let stem = options.file_name.render(&NameContext {
@@ -210,8 +317,8 @@ pub async fn capture(
         bytes: Arc::new(bytes),
         format,
     };
-    let not_copied = match (copied, png_to_copy) {
-        (None, _) => None,
+    let left = match (copied, png_to_copy) {
+        (None, _) => Left::Nothing,
         (Some(copied), Some(png)) => provide(copied, &Arc::new(png.await??), app),
         (Some(copied), None) => provide(copied, &encoded.bytes, app),
     };
@@ -231,7 +338,7 @@ pub async fn capture(
     })
     .await;
     if !options.upload {
-        return Ok(Outcome::Saved { path, not_copied });
+        return Ok(Outcome::Saved { path, left });
     }
 
     let saved = Saved {
@@ -240,7 +347,11 @@ pub async fn capture(
         image: Some(image),
         entry,
     };
-    Ok(upload_and_copy(app, &clipboard, saved, true).await)
+    let copy = match options.copy {
+        ToCopy::Link => CopyAfter::LinkOrImage,
+        ToCopy::Image | ToCopy::Nothing => CopyAfter::Leave(left),
+    };
+    Ok(upload_and_copy(app, &clipboard, saved, copy).await)
 }
 
 /// The local time now, for a capture's name.
@@ -285,7 +396,11 @@ pub async fn upload_saved(
         image: None,
         entry,
     };
-    Ok(upload_and_copy(app, &clipboard, saved, copy_image_on_failure).await)
+    let copy = match copy_image_on_failure {
+        true => CopyAfter::LinkOrImage,
+        false => CopyAfter::Link,
+    };
+    Ok(upload_and_copy(app, &clipboard, saved, copy).await)
 }
 
 /// Copies a capture saved at `path`, after copying it the first time failed.
@@ -293,8 +408,8 @@ pub async fn copy_image(app: &adw::Application, path: &Path) -> Result<(), Strin
     let clipboard = clipboard();
     let png = saved_png(path).await.map_err(|err| format!("{err:#}"))?;
     match provide(copy_through_flash(app, &clipboard).await, &png, app) {
-        None => Ok(()),
-        Some(reason) => Err(reason),
+        Left::Failed(reason) => Err(reason),
+        _ => Ok(()),
     }
 }
 
@@ -320,8 +435,8 @@ pub async fn copy_png_from_window(
         Err(_) => copy_through_flash(app, &clipboard).await,
     };
     match provide(copied, png, app) {
-        None => Ok(()),
-        Some(reason) => Err(reason),
+        Left::Failed(reason) => Err(reason),
+        _ => Ok(()),
     }
 }
 
@@ -372,14 +487,13 @@ fn clipboard() -> Result<Clipboard, String> {
     Clipboard::get().map_err(|err| format!("the clipboard is unavailable: {err:#}"))
 }
 
-/// Uploads a saved capture, records how it went in the history, and copies the link or, if every
-/// upload fails and `copy_image_on_failure`, the image. The image is copied as a PNG, made from
-/// the captured image if that's at hand.
+/// Uploads a saved capture, records how it went in the history, and copies what `copy` says to. An
+/// image is copied as a PNG, made from the captured image if that's at hand.
 async fn upload_and_copy(
     app: &adw::Application,
     clipboard: &Result<Clipboard, String>,
     saved: Saved,
-    copy_image_on_failure: bool,
+    copy: CopyAfter,
 ) -> Outcome {
     let Saved {
         encoded,
@@ -399,44 +513,45 @@ async fn upload_and_copy(
     }
     match uploaded {
         Ok(success) => {
-            let not_copied = copy_text_through_flash(app, clipboard, &success.uploaded.url)
-                .await
-                .err();
+            let left = match copy {
+                CopyAfter::Leave(left) => left,
+                CopyAfter::LinkOrImage | CopyAfter::Link => {
+                    match copy_text_through_flash(app, clipboard, &success.uploaded.url).await {
+                        Ok(()) => Left::Link,
+                        Err(reason) => Left::Failed(reason),
+                    }
+                }
+            };
             Outcome::Uploaded {
                 path,
                 success,
-                not_copied,
+                left,
             }
         }
-        Err(error) if !copy_image_on_failure => Outcome::UploadFailed {
-            path,
-            error,
-            not_copied: Some("the upload failed".to_owned()),
-        },
         Err(error) => {
-            // The capture still ends up on the clipboard, as an image. The PNG is made before
-            // the clipboard is claimed, so a paste never waits for one that can't be made.
-            let not_copied = match png_to_copy(&encoded, image).await {
-                Ok(png) => provide(copy_through_flash(app, clipboard).await, &png, app),
-                Err(err) => Some(format!("{err:#}")),
+            let left = match copy {
+                CopyAfter::Leave(left) => left,
+                CopyAfter::Link => Left::Nothing,
+                // The capture still ends up on the clipboard, as an image. The PNG is made before
+                // the clipboard is claimed, so a paste never waits for one that can't be made.
+                CopyAfter::LinkOrImage => match png_to_copy(&encoded, image).await {
+                    Ok(png) => provide(copy_through_flash(app, clipboard).await, &png, app),
+                    Err(err) => Left::Failed(format!("{err:#}")),
+                },
             };
-            Outcome::UploadFailed {
-                path,
-                error,
-                not_copied,
-            }
+            Outcome::UploadFailed { path, error, left }
         }
     }
 }
 
-/// Hands the encoded image to the copy made for it, or returns why there's none.
-fn provide(copied: Copied, png: &Arc<Vec<u8>>, app: &adw::Application) -> Option<String> {
+/// Hands the encoded image to the copy made for it, if there is one.
+fn provide(copied: Copied, png: &Arc<Vec<u8>>, app: &adw::Application) -> Left {
     match copied {
         Ok(offer) => {
             offer.provide(png.clone(), app.hold());
-            None
+            Left::Image
         }
-        Err(reason) => Some(reason),
+        Err(reason) => Left::Failed(reason),
     }
 }
 
@@ -557,21 +672,58 @@ fn monitor_index(monitors: &[gdk::Monitor], monitor: Option<&gdk::Monitor>) -> u
     index.unwrap_or(0)
 }
 
-async fn save(encoded: &Encoded, dir: PathBuf, stem: String) -> anyhow::Result<PathBuf> {
+/// Saves a capture to `folder`, or with the history if there's none.
+async fn save(encoded: &Encoded, folder: Option<PathBuf>, stem: String) -> anyhow::Result<PathBuf> {
     let bytes = encoded.bytes.clone();
     let extension = encoded.format.extension();
-    let path = runtime()
-        .spawn_blocking(move || output::save(&bytes, &dir, &stem, extension))
-        .await??;
-    Ok(path)
+    runtime()
+        .spawn_blocking(move || {
+            let folder = match folder {
+                Some(folder) => folder,
+                None => history::create_captures_folder()?,
+            };
+            Ok(output::save(&bytes, &folder, &stem, extension)?)
+        })
+        .await?
+}
+
+/// Runs the workflow called `name` for its hotkey. A notification says how it went, if the
+/// workflow shows one or something goes wrong.
+pub fn run_for_hotkey(app: &adw::Application, name: &str) {
+    let Some(capturing) = Capturing::begin() else {
+        tracing::info!(
+            name,
+            "a capture is already in progress, so the hotkey is ignored"
+        );
+        return;
+    };
+    let options = Options::for_workflow_called(name);
+    let when = match &options {
+        Ok(options) => options.notify,
+        Err(_) => notify::When::Problems,
+    };
+    let app = app.clone();
+    let hold = app.hold();
+    let name = name.to_owned();
+    glib::spawn_future_local(async move {
+        let _hold = hold;
+        let result = match options {
+            Ok(options) => capture(&app, options, capturing).await,
+            Err(err) => Err(err),
+        };
+        if let Err(err) = &result {
+            tracing::warn!(name, "the workflow failed: {err:#}");
+        }
+        notify::outcome(&app, &result, when);
+    });
 }
 
 /// Runs a capture for a command line, reporting the result to it.
 pub fn run_for_command_line(
     app: &adw::Application,
     cmdline: &gio::ApplicationCommandLine,
-    mode: Mode,
     options: Options,
+    capturing: Capturing,
     on_finished: impl FnOnce(u8) + 'static,
 ) {
     let app = app.clone();
@@ -581,31 +733,26 @@ pub fn run_for_command_line(
     let hold = app.hold();
     glib::spawn_future_local(async move {
         let _hold = hold;
-        let not_copied = |reason: Option<String>| {
-            if let Some(reason) = reason {
+        let report_copy = |left: Left| {
+            if let Left::Failed(reason) = left {
                 cmdline.printerr_literal(&glib_text(&format!(
                     "tidepool: nothing was copied to the clipboard: {reason}\n"
                 )));
             }
         };
-        let notify = options.notify;
-        let result = capture(&app, mode, options).await;
-        if notify {
-            notify::outcome(&app, &result);
-        }
+        let when = options.notify;
+        let result = capture(&app, options, capturing).await;
+        notify::outcome(&app, &result, when);
         let status: u8 = match result {
-            Ok(Outcome::Saved {
-                path,
-                not_copied: reason,
-            }) => {
+            Ok(Outcome::Saved { path, left }) => {
                 cmdline.print_literal(&glib_text(&format!("{}\n", path.display())));
-                not_copied(reason);
+                report_copy(left);
                 0
             }
             Ok(Outcome::Uploaded {
                 path,
                 success,
-                not_copied: reason,
+                left,
             }) => {
                 // Only the link goes to standard output, so scripts can use it directly.
                 cmdline.print_literal(&format!("{}\n", success.uploaded.url));
@@ -618,23 +765,19 @@ pub fn run_for_command_line(
                         .printerr_literal("tidepool: delete it from Tidepool's history window\n"),
                     None => {}
                 }
-                not_copied(reason);
+                report_copy(left);
                 0
             }
-            Ok(Outcome::UploadFailed {
-                path,
-                error,
-                not_copied: reason,
-            }) => {
+            Ok(Outcome::UploadFailed { path, error, left }) => {
                 cmdline.print_literal(&glib_text(&format!("{}\n", path.display())));
-                let fallback = match reason {
-                    None => "; the image was copied instead",
-                    Some(_) => "",
+                let fallback = match left {
+                    Left::Image => "; the image was copied",
+                    _ => "",
                 };
                 cmdline.printerr_literal(&glib_text(&format!(
                     "tidepool: the upload failed{fallback}: {error}\n"
                 )));
-                not_copied(reason);
+                report_copy(left);
                 1
             }
             Ok(Outcome::Cancelled) => {

@@ -126,6 +126,93 @@ template $TidepoolPreferences: Adw.PreferencesDialog {
   }
 
   Adw.PreferencesPage {
+    title: _("Workflows");
+    icon-name: "input-keyboard-symbolic";
+
+    banner: Adw.Banner workflows_banner {
+      use-markup: false;
+      button-label: _("Open File");
+      action-name: "preferences.open-config";
+    };
+
+    Adw.PreferencesGroup hotkeys_group {
+      title: _("Keyboard Shortcuts");
+
+      Adw.SwitchRow hotkeys_row {
+        title: _("Run Workflows with Keyboard Shortcuts");
+        subtitle: _("Tidepool starts when you log in and keeps running in the background");
+      }
+
+      Adw.ActionRow sway_row {
+        title: _("Sway");
+        subtitle: _("Lines for ~/.config/sway/config");
+        activatable-widget: copy_sway_button;
+        visible: false;
+
+        [suffix]
+        Gtk.Button copy_sway_button {
+          icon-name: "edit-copy-symbolic";
+          tooltip-text: _("Copy");
+          valign: center;
+          action-name: "preferences.copy-sway";
+
+          styles [
+            "flat",
+          ]
+        }
+      }
+
+      Adw.ActionRow hyprland_row {
+        title: _("Hyprland");
+        subtitle: _("Lines for ~/.config/hypr/hyprland.conf");
+        activatable-widget: copy_hyprland_button;
+        visible: false;
+
+        [suffix]
+        Gtk.Button copy_hyprland_button {
+          icon-name: "edit-copy-symbolic";
+          tooltip-text: _("Copy");
+          valign: center;
+          action-name: "preferences.copy-hyprland";
+
+          styles [
+            "flat",
+          ]
+        }
+      }
+    }
+
+    Adw.PreferencesGroup workflows_group {
+      title: _("Workflows");
+      description: _("What to capture, and what to do with it");
+
+      header-suffix: Gtk.Button {
+        tooltip-text: _("Add a Workflow");
+        valign: center;
+        action-name: "preferences.add-workflow";
+
+        child: Adw.ButtonContent {
+          icon-name: "list-add-symbolic";
+          label: _("_Add");
+          use-underline: true;
+        };
+
+        styles [
+          "flat",
+        ]
+      };
+
+      Adw.ActionRow no_workflows_row {
+        title: _("No Workflows");
+
+        styles [
+          "dim-label",
+        ]
+      }
+    }
+  }
+
+  Adw.PreferencesPage {
     title: _("Uploaders");
     icon-name: "send-to-symbolic";
 

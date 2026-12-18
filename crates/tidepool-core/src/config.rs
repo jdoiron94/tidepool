@@ -11,6 +11,14 @@
 //! quality = 90
 //! notifications = true
 //! confirm_region = false
+//! hotkeys = false
+//!
+//! [[workflows]]
+//! name = "region-upload"
+//! mode = "region"
+//! delay = 0
+//! confirm = false
+//! steps = ["save", "upload", "copy-link", "notify"]
 //!
 //! [[uploaders]]
 //! name = "My host"
@@ -35,6 +43,7 @@ use serde::Deserialize;
 use crate::{
     file_name::FileNameTemplate,
     output::{DEFAULT_QUALITY, ImageFormat},
+    workflow::{CaptureMode, Step, Workflow},
 };
 
 use crate::upload::{Chain, ChainEntry, HttpConfig, HttpUploader, S3Config, S3Uploader, Uploader};
@@ -47,11 +56,23 @@ pub const VERSION: u32 = 1;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_RETRIES: u32 = 1;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Config {
     pub general: General,
+    /// The workflows in the file, or the default ones if it doesn't mention workflows.
+    pub workflows: Vec<Workflow>,
     /// In priority order.
     pub uploaders: Vec<UploaderConfig>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            general: General::default(),
+            workflows: Workflow::defaults(),
+            uploaders: Vec::new(),
+        }
+    }
 }
 
 /// Settings for every capture, from the `[general]` table.
@@ -70,6 +91,8 @@ pub struct General {
     /// Region capture waits for Enter, so the selection can be adjusted first, rather than
     /// capturing when the mouse button is released.
     pub confirm_region: bool,
+    /// Register a global shortcut for each workflow, and keep running in the background for them.
+    pub hotkeys: bool,
 }
 
 impl Default for General {
@@ -81,6 +104,7 @@ impl Default for General {
             quality: DEFAULT_QUALITY,
             notifications: true,
             confirm_region: false,
+            hotkeys: false,
         }
     }
 }
@@ -177,6 +201,12 @@ pub enum ConfigError {
         name: String,
         problem: String,
     },
+    #[error("workflow {position} (“{name}”): {problem}")]
+    Workflow {
+        position: usize,
+        name: String,
+        problem: String,
+    },
     #[error("[general]: {0}")]
     General(String),
     #[error("{0}")]
@@ -189,6 +219,7 @@ struct RawConfig {
     version: u32,
     #[serde(default)]
     general: RawGeneral,
+    workflows: Option<Vec<toml::Table>>,
     #[serde(default)]
     uploaders: Vec<toml::Table>,
 }
@@ -202,6 +233,7 @@ struct RawGeneral {
     quality: Option<i64>,
     notifications: Option<bool>,
     confirm_region: Option<bool>,
+    hotkeys: Option<bool>,
 }
 
 impl RawGeneral {
@@ -236,8 +268,21 @@ impl RawGeneral {
             quality,
             notifications: self.notifications.unwrap_or(defaults.notifications),
             confirm_region: self.confirm_region.unwrap_or(defaults.confirm_region),
+            hotkeys: self.hotkeys.unwrap_or(defaults.hotkeys),
         })
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawWorkflow {
+    name: String,
+    mode: CaptureMode,
+    /// Seconds.
+    #[serde(default)]
+    delay: u32,
+    confirm: Option<bool>,
+    steps: Vec<Step>,
 }
 
 /// The settings every uploader has, whatever its type.
@@ -279,6 +324,10 @@ impl Config {
             return Err(ConfigError::Version { found: raw.version });
         }
         let general = raw.general.read()?;
+        let workflows = match raw.workflows {
+            Some(tables) => parse_workflows(tables)?,
+            None => Workflow::defaults(),
+        };
         let mut names = HashSet::new();
         let uploaders = raw
             .uploaders
@@ -296,7 +345,15 @@ impl Config {
                 Ok(uploader)
             })
             .collect::<Result<_, _>>()?;
-        Ok(Self { general, uploaders })
+        Ok(Self {
+            general,
+            workflows,
+            uploaders,
+        })
+    }
+
+    pub fn workflow(&self, name: &str) -> Option<&Workflow> {
+        self.workflows.iter().find(|workflow| workflow.name == name)
     }
 
     /// The enabled uploaders, in order.
@@ -316,14 +373,54 @@ impl Config {
     }
 }
 
-/// Reads one `[[uploaders]]` table. The common settings and the type's own settings are read
-/// separately so that each rejects keys it doesn't know.
-fn parse_uploader(mut table: toml::Table, position: usize) -> Result<UploaderConfig, ConfigError> {
-    let name_hint = table
+/// Reads the `[[workflows]]` tables.
+fn parse_workflows(tables: Vec<toml::Table>) -> Result<Vec<Workflow>, ConfigError> {
+    let mut workflows: Vec<Workflow> = Vec::new();
+    for (index, table) in tables.into_iter().enumerate() {
+        let name = name_hint(&table);
+        let parsed = parse_workflow(table).and_then(|workflow| {
+            match workflows.iter().any(|other| other.name == workflow.name) {
+                true => Err("another workflow has the same name".to_owned()),
+                false => Ok(workflow),
+            }
+        });
+        workflows.push(parsed.map_err(|problem| ConfigError::Workflow {
+            position: index + 1,
+            name,
+            problem,
+        })?);
+    }
+    Ok(workflows)
+}
+
+fn parse_workflow(table: toml::Table) -> Result<Workflow, String> {
+    let raw: RawWorkflow = table
+        .try_into()
+        .map_err(|err: toml::de::Error| err.message().to_owned())?;
+    let mut workflow = Workflow {
+        mode: raw.mode,
+        delay: raw.delay,
+        confirm: raw.confirm,
+        ..Workflow::new(raw.name)
+    };
+    workflow.set_steps(&raw.steps)?;
+    workflow.check()?;
+    Ok(workflow)
+}
+
+/// What to call a table in an error message, before it's known to be valid.
+fn name_hint(table: &toml::Table) -> String {
+    table
         .get("name")
         .and_then(|name| name.as_str())
         .unwrap_or("unnamed")
-        .to_owned();
+        .to_owned()
+}
+
+/// Reads one `[[uploaders]]` table. The common settings and the type's own settings are read
+/// separately so that each rejects keys it doesn't know.
+fn parse_uploader(mut table: toml::Table, position: usize) -> Result<UploaderConfig, ConfigError> {
+    let name_hint = name_hint(&table);
     let problem = |problem: String| ConfigError::Uploader {
         position,
         name: name_hint.clone(),
@@ -374,6 +471,7 @@ fn parse_uploader(mut table: toml::Table, position: usize) -> Result<UploaderCon
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workflow::ToCopy;
 
     #[test]
     fn general_settings_have_defaults() {
@@ -438,6 +536,100 @@ mod tests {
     #[test]
     fn unknown_general_settings_are_mistakes() {
         assert!(Config::parse("version = 1\n[general]\nnotify = true").is_err());
+    }
+
+    #[test]
+    fn a_config_without_workflows_has_the_default_ones() {
+        let defaults = Workflow::defaults();
+        assert_eq!(Config::default().workflows, defaults);
+        assert_eq!(Config::parse("version = 1").unwrap().workflows, defaults);
+        assert!(!Config::default().general.hotkeys);
+        // Having none is a choice too.
+        let none = Config::parse("version = 1\nworkflows = []").unwrap();
+        assert!(none.workflows.is_empty());
+    }
+
+    #[test]
+    fn workflows_are_read_whatever_order_their_steps_are_in() {
+        let config = Config::parse(
+            r#"
+            version = 1
+            [general]
+            hotkeys = true
+
+            [[workflows]]
+            name = "quick link"
+            mode = "region"
+            delay = 3
+            confirm = true
+            steps = ["copy-link", "upload"]
+
+            [[workflows]]
+            name = "everything"
+            mode = "desktop"
+            steps = ["save"]
+            "#,
+        )
+        .unwrap();
+        assert!(config.general.hotkeys);
+        assert_eq!(
+            config.workflow("quick link").unwrap(),
+            &Workflow {
+                name: "quick link".to_owned(),
+                mode: CaptureMode::Region,
+                delay: 3,
+                confirm: Some(true),
+                save: false,
+                upload: true,
+                copy: ToCopy::Link,
+                notify: false,
+            }
+        );
+        let everything = config.workflow("everything").unwrap();
+        assert_eq!(everything.mode, CaptureMode::Desktop);
+        assert_eq!(everything.steps(), [Step::Save]);
+        assert_eq!(config.workflow("nope"), None);
+    }
+
+    #[test]
+    fn mistakes_in_workflows_are_reported_with_their_name() {
+        let workflow = |lines: &str| {
+            error(&format!(
+                "version = 1\n[[workflows]]\nname = \"mine\"\n{lines}"
+            ))
+        };
+        let region = |steps: &str| workflow(&format!("mode = \"region\"\nsteps = {steps}"));
+        for (problem, expected) in [
+            (workflow("mode = \"screen\"\nsteps = []"), "`screen`"),
+            (workflow("mode = \"region\""), "`steps`"),
+            (region("[\"preview\"]"), "`preview`"),
+            (region("[]"), "saved, uploaded or copied"),
+            (
+                region("[\"copy-link\"]"),
+                "needs the capture to be uploaded",
+            ),
+            (
+                region("[\"copy-image\", \"copy-link\", \"upload\"]"),
+                "can't both",
+            ),
+            (region("[\"save\", \"save\"]"), "twice"),
+            (region("[\"save\"]\ndelay = 90"), "0 to 60 seconds, not 90"),
+            (region("[\"save\"]\ndelay = -1"), "-1"),
+            (region("[\"save\"]\nkey = \"x\""), "`key`"),
+        ] {
+            assert!(
+                problem.starts_with("workflow 1 (“mine”): ") && problem.contains(expected),
+                "{problem}"
+            );
+        }
+        let duplicate = error(
+            "version = 1\n[[workflows]]\nname = \"x\"\nmode = \"region\"\nsteps = [\"save\"]\n\
+             [[workflows]]\nname = \"x\"\nmode = \"window\"\nsteps = [\"save\"]",
+        );
+        assert!(
+            duplicate.starts_with("workflow 2 (“x”)") && duplicate.contains("same name"),
+            "{duplicate}"
+        );
     }
 
     fn error(text: &str) -> String {

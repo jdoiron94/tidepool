@@ -50,3 +50,4 @@ Two kinds of workflow are affected:
 
 - How many keystrokes the flash window swallows when it closes immediately after copying.
 - Whether a window opened in response to a real global shortcut gets focus. The experiments triggered the background process with a file rather than the GlobalShortcuts portal; recheck once the portal is integrated.
+  - Update 2026-12-17: it does. With the portal integrated ([ADR-0014](0014-workflows-and-hotkeys.md)), the flash window got focus on GNOME 50 each time a shortcut was pressed in another app, without using the shortcut's activation token.

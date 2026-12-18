@@ -2,7 +2,7 @@
 
 A screenshot utility for Wayland desktops. Capture a region, a window or a whole screen, then save it, upload it to your preferred image hosts, or both, with the image or link copied to your clipboard.
 
-> **Status:** early development. Region, window, monitor and whole-desktop capture work on GNOME through the desktop portal: each capture is saved to `~/Pictures/Tidepool` as PNG, JPEG or WebP, named from a template, and copied to the clipboard, or uploaded and its link copied, through a custom HTTP uploader or to S3-compatible storage. A notification shows how each capture went, the main window keeps a history of captures and their links, and a Preferences window sets the save folder, file name, format, notifications, region confirmation and the uploader list. Hotkeys aren't built yet.
+> **Status:** early development. Region, window, monitor and whole-desktop capture work on GNOME through the desktop portal: each capture is saved to `~/Pictures/Tidepool` as PNG, JPEG or WebP, named from a template, and copied to the clipboard, or uploaded and its link copied, through a custom HTTP uploader or to S3-compatible storage. A notification shows how each capture went, the main window keeps a history of captures and their links, and a Preferences window sets the save folder, file name, format, notifications, region confirmation, workflows and the uploader list. Hotkeys run workflows through the desktop's global shortcuts.
 
 ## Planned features
 
@@ -11,7 +11,7 @@ A screenshot utility for Wayland desktops. Capture a region, a window or a whole
 - Local saving with filename templates and PNG, JPEG or WebP output
 - Uploads to a prioritized list of hosts with automatic fallback: custom HTTP uploaders (ShareX `.sxcu` compatible) and S3-compatible storage such as AWS S3, Cloudflare R2, Backblaze B2 and MinIO
 - Hotkeys that run workflows, such as "select a region, upload it, copy the link"
-- Upload history, notifications, a tray icon, and a CLI and D-Bus interface for scripting
+- A preview window, upload history, notifications, a tray icon, and a CLI and D-Bus interface for scripting
 
 The full scope is in [docs/features.md](docs/features.md), and the reasoning behind the design is in the [decision records](docs/adr/README.md).
 
@@ -67,6 +67,46 @@ To adjust the selection before capturing it, add `--confirm`, or turn on Confirm
 
 On GNOME, this opens the desktop's screen-sharing dialog: pick a window and share it, or close the dialog to cancel. Tidepool reads one frame of the window and stops sharing at once, so GNOME's screen-sharing indicator only shows for a moment. The capture ends at the window's edge: the shadow that apps with their own title bars draw around themselves is trimmed, and rounded corners stay transparent.
 
+### Delay
+
+Add `--delay SECONDS`, up to 60, to any capture to wait first, for example to open a menu.
+
+### Workflows and hotkeys
+
+A workflow is a kind of capture and what to do with it, under a name. Tidepool comes with `region-save`, `region-upload`, `window-save`, `window-upload`, `monitor-save` and `monitor-upload`. Change them or add your own on the Workflows page in Preferences, and run one with `tidepool run`:
+
+```sh
+tidepool run region-upload
+```
+
+To run them with keys, turn on Run Workflows with Keyboard Shortcuts on the same page. On GNOME, a dialog lists the workflows: click the pencil next to one to choose its keys, then Add. To set or change one workflow's keys later, choose Set Shortcut in its menu, or Set on its page, which shows its keys. GNOME's dialog then comes up again, listing every workflow with its keys. Cancelling it keeps the keys as they were. The one exception is when every workflow already has keys: GNOME then has to forget the workflow's keys before it will ask, so Tidepool warns you first, and cancelling leaves that workflow without keys. The keys can also be changed in Settings › Apps › Tidepool › Global Shortcuts. Tidepool then starts when you log in and keeps running in the background. Quit in the main menu stops it, and the hotkeys with it, until you open it again or next log in. GNOME only offers this once Tidepool is installed with its launcher; see [Installing](#installing). It may also ask once more to allow screenshots.
+
+On desktops without global shortcuts for apps, such as Sway, that page has lines to paste into the compositor's config instead.
+
+Workflows are kept in `~/.config/tidepool/config.toml`:
+
+```toml
+[general]
+hotkeys = true                 # default false
+
+[[workflows]]
+name = "menu-upload"
+mode = "region"                # region, window, monitor or desktop
+delay = 3                      # seconds, up to 60; default 0
+confirm = true                 # region only; default as in [general]
+steps = ["save", "upload", "copy-link", "notify"]
+```
+
+| Step | Does |
+| --- | --- |
+| `save` | Saves the image to the save folder. Without it, the image is only kept in the history. |
+| `copy-image` | Copies the image. |
+| `upload` | Uploads the image. |
+| `copy-link` | Copies the upload's link, or the image if the upload fails. Can't be combined with `copy-image`. |
+| `notify` | Shows a notification. Without it, only problems show one. |
+
+Steps always run in this order, whatever order they're listed in. A file without workflows has the ones Tidepool comes with; `workflows = []` means none. See [ADR-0014](docs/adr/0014-workflows-and-hotkeys.md).
+
 ### Uploading
 
 Add `--upload` to any capture, as in `tidepool capture region --upload`, to upload it as well and copy its link instead of the image. Uploaders are set up in Preferences, where they can be added, edited, turned on and off, reordered and removed, and where their secrets are stored. They're kept in `~/.config/tidepool/config.toml`; see [Setting up uploaders](docs/uploaders.md). A ShareX custom uploader can be imported from Preferences or with `tidepool uploader import FILE.sxcu`. They're tried in order until one succeeds. If all of them fail, the image is copied instead, and the notification offers to retry. Secrets such as API keys go in the system keyring, not the config file:
@@ -90,11 +130,11 @@ The buttons still work after Tidepool has exited: clicking one starts it again. 
 
 ### History
 
-Run `tidepool` with no command to open the history: every capture, newest first, with a thumbnail and its link if it was uploaded. Each capture's copy button copies its link, or the image if it has no link. Its menu can also open the image or the link, show the file, upload it, delete its upload and remove it from the history. Clear History in the main menu removes every capture. Removing captures from the history leaves their files and uploads alone.
+Run `tidepool` with no command to open the history: every capture, newest first, with a thumbnail and its link if it was uploaded. Each capture's copy button copies its link, or the image if it has no link. Its menu can also open the image or the link, show the file, upload it, delete its upload and remove it from the history. Clear History in the main menu removes every capture. Removing captures from the history leaves their files and uploads alone, except for a capture whose workflow didn't save it: its image is only kept with the history, so it's deleted too, after Tidepool asks.
 
 How an upload is deleted depends on its uploader. An S3 upload is deleted with the uploader's credentials, after Tidepool asks. An HTTP host's deletion link, if the upload's response gave one, opens in your browser. An upload has to be deleted before the capture can be uploaded again, so Tidepool never loses track of one.
 
-The history is kept in `~/.local/share/tidepool/history.sqlite`. See [ADR-0013](docs/adr/0013-capture-history.md).
+The history is kept in `~/.local/share/tidepool/history.sqlite`, and the images that weren't saved in `captures` next to it. See [ADR-0013](docs/adr/0013-capture-history.md).
 
 ### Every mode
 
@@ -134,7 +174,7 @@ PNG is lossless. JPEG and WebP make smaller files at the quality chosen, from 1 
 
 ### Running in the background
 
-Running `tidepool` again while it's already running forwards the command to the running instance. To bind a capture to a key on GNOME, add a custom shortcut in Settings › Keyboard › View and Customize Shortcuts that runs, for example, `tidepool capture region`.
+Running `tidepool` again while it's already running forwards the command to the running instance. To run captures with keys, see [Workflows and hotkeys](#workflows-and-hotkeys).
 
 ## License
 
