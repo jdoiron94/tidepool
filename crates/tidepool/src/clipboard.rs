@@ -9,6 +9,10 @@
 //! the keyboard focus its window was just given. An image is offered as PNG before it's encoded,
 //! so the window that copies can close at once: pastes that arrive early wait for the encoding.
 //! Links to uploads are offered as text.
+//!
+//! The keyboard is only asked for while the seat has one. Asking a seat that has never had a
+//! keyboard is a protocol error, and GNOME Shell 50 crashes on it rather than reporting it. That
+//! happens in a session no keyboard has been attached to yet, such as a headless or remote one.
 
 use std::{
     cell::RefCell,
@@ -22,7 +26,7 @@ use std::{
 use anyhow::Context as _;
 use gtk::{gdk, gio, glib, prelude::*};
 use wayland_client::{
-    Connection, Dispatch, EventQueue, Proxy, QueueHandle, event_created_child,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, event_created_child,
     globals::{GlobalListContents, registry_queue_init},
     protocol::{
         wl_data_device::{self, WlDataDevice},
@@ -31,7 +35,7 @@ use wayland_client::{
         wl_data_source::{self, WlDataSource},
         wl_keyboard::{self, WlKeyboard},
         wl_registry::WlRegistry,
-        wl_seat::WlSeat,
+        wl_seat::{self, WlSeat},
     },
 };
 
@@ -59,11 +63,12 @@ struct Inner {
     manager: WlDataDeviceManager,
     device: WlDataDevice,
     _seat: WlSeat,
-    _keyboard: WlKeyboard,
 }
 
 #[derive(Default)]
 struct State {
+    /// The seat's keyboard, while it has one.
+    keyboard: Option<WlKeyboard>,
     /// The serial from when a Tidepool window got keyboard focus, while one has it.
     focus_serial: Option<u32>,
     /// The latest offer from the compositor, kept only so it can be destroyed when replaced.
@@ -128,10 +133,14 @@ impl Clipboard {
         let handle = queue.handle();
         let manager: WlDataDeviceManager = globals.bind(&handle, 1..=3, ())?;
         let seat: WlSeat = globals.bind(&handle, 1..=7, ())?;
-        let keyboard = seat.get_keyboard(&handle, ());
         let device = manager.get_data_device(&seat, &handle, ());
         let mut state = State::default();
+        // The seat says whether it has a keyboard, and then the keyboard whether a Tidepool window
+        // has its focus.
         queue.roundtrip(&mut state)?;
+        if state.keyboard.is_some() {
+            queue.roundtrip(&mut state)?;
+        }
 
         let inner = Rc::new(RefCell::new(Inner {
             queue,
@@ -139,7 +148,6 @@ impl Clipboard {
             manager,
             device,
             _seat: seat,
-            _keyboard: keyboard,
         }));
 
         // GTK reads the connection too. Whichever reads first queues the other's events, and
@@ -296,6 +304,40 @@ impl Dispatch<WlDataSource, ()> for State {
     }
 }
 
+impl Dispatch<WlSeat, ()> for State {
+    fn event(
+        state: &mut Self,
+        seat: &WlSeat,
+        event: wl_seat::Event,
+        _: &(),
+        _: &Connection,
+        handle: &QueueHandle<Self>,
+    ) {
+        let wl_seat::Event::Capabilities {
+            capabilities: WEnum::Value(capabilities),
+        } = event
+        else {
+            return;
+        };
+        let has_keyboard = capabilities.contains(wl_seat::Capability::Keyboard);
+        match state.keyboard.take() {
+            None if has_keyboard => {
+                tracing::debug!("the seat has a keyboard");
+                state.keyboard = Some(seat.get_keyboard(handle, ()));
+            }
+            Some(keyboard) if !has_keyboard => {
+                tracing::debug!("the seat's keyboard went away");
+                // A keyboard asked for before it went away sends nothing once another arrives.
+                if keyboard.version() >= 3 {
+                    keyboard.release();
+                }
+                state.focus_serial = None;
+            }
+            keyboard => state.keyboard = keyboard,
+        }
+    }
+}
+
 impl Dispatch<WlKeyboard, ()> for State {
     fn event(
         state: &mut Self,
@@ -354,7 +396,6 @@ macro_rules! ignore_events {
 
 ignore_events!(
     WlRegistry => GlobalListContents,
-    WlSeat => (),
     WlDataDeviceManager => (),
     WlDataOffer => (),
 );
