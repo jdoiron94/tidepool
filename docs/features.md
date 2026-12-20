@@ -12,7 +12,6 @@ GNOME 48 or later, on Wayland only ([ADR-0016](adr/0016-gnome-only.md)). It's th
 
 - Capture modes: region, window, single monitor, all monitors
 - Region selection over a frozen frame, with a magnifier and live size readout ([ADR-0004](adr/0004-frozen-frame-region-selection.md)). By default the selection is captured when the mouse button is released; optionally it stays up to be moved, resized and nudged with the arrow keys until Enter is pressed
-- Repeat the last region
 - Delay timer
 - Option to include or hide the cursor
 - Window capture goes through GNOME's window picker
