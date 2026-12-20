@@ -32,3 +32,4 @@
 - Only `image/png` is offered. An app that only accepts other image formats can't paste a capture.
 - The data-control protocols ADR-0009 plans for wlroots compositors and KDE Plasma belong in the same module.
 - The serial rule is Mutter's. The wlroots compositors and KWin each validate serials their own way, which needs checking when their backends are built.
+- Update 2026-12-20: Tidepool supports GNOME only ([ADR-0016](0016-gnome-only.md)), so neither data-control nor the other compositors' serial rules are needed.

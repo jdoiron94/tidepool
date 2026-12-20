@@ -1,6 +1,6 @@
 # Tidepool
 
-A screenshot utility for Wayland desktops. Capture a region, a window or a whole screen, then save it, upload it to your preferred image hosts, or both, with the image or link copied to your clipboard.
+A screenshot utility for GNOME. Capture a region, a window or a whole screen, then save it, upload it to your preferred image hosts, or both, with the image or link copied to your clipboard.
 
 > **Status:** early development. Region, window, monitor and whole-desktop capture work on GNOME through the desktop portal: each capture is saved to `~/Pictures/Tidepool` as PNG, JPEG or WebP, named from a template, and copied to the clipboard, or uploaded and its link copied, through a custom HTTP uploader or to S3-compatible storage. A notification shows how each capture went, the main window keeps a history of captures and their links, and a Preferences window sets the save folder, file name, format, notifications, region confirmation, workflows and the uploader list. Hotkeys run workflows through the desktop's global shortcuts.
 
@@ -17,7 +17,7 @@ The full scope is in [docs/features.md](docs/features.md), and the reasoning beh
 
 ## Supported desktops
 
-Tidepool is Wayland only. It targets GNOME, KDE Plasma, Sway and Hyprland.
+Tidepool supports GNOME 48 or later, on Wayland. GNOME is the only desktop it's developed and tested on, so KDE Plasma, Sway, Hyprland and other Wayland desktops aren't supported, and neither is X11. It may still start on another desktop that has the same portals. The reasons are in [ADR-0016](docs/adr/0016-gnome-only.md).
 
 ## Building from source
 
@@ -102,7 +102,7 @@ tidepool run region-upload
 
 To run them with keys, turn on Run Workflows with Keyboard Shortcuts on the same page. On GNOME, a dialog lists the workflows: click the pencil next to one to choose its keys, then Add. To set or change one workflow's keys later, choose Set Shortcut in its menu, or Set on its page, which shows its keys. GNOME's dialog then comes up again, listing every workflow with its keys. Cancelling it keeps the keys as they were. The one exception is when every workflow already has keys: GNOME then has to forget the workflow's keys before it will ask, so Tidepool warns you first, and cancelling leaves that workflow without keys. The keys can also be changed in Settings › Apps › Tidepool › Global Shortcuts. Tidepool then starts when you log in and keeps running in the background. Quit in the main menu stops it, and the hotkeys with it, until you open it again or next log in. GNOME only offers this once Tidepool is installed with its launcher; see [Installing](#installing). It may also ask once more to allow screenshots.
 
-On desktops without global shortcuts for apps, such as Sway, that page has lines to paste into the compositor's config instead.
+On desktops without global shortcuts for apps, such as Sway, that page has lines to paste into the compositor's config instead. Those desktops aren't supported, and the lines are untested.
 
 Workflows are kept in `~/.config/tidepool/config.toml`:
 

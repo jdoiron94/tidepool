@@ -6,7 +6,7 @@ A record's status is Proposed, Accepted or Superseded. Accepted records are not 
 
 | ADR | Decision | Status |
 | --- | --- | --- |
-| [0001](0001-wayland-only-capture-backends.md) | Wayland only, with a capture backend per compositor family | Accepted |
+| [0001](0001-wayland-only-capture-backends.md) | Wayland only, with a capture backend per compositor family | Superseded by [0016](0016-gnome-only.md) |
 | [0002](0002-resident-service-cli-dbus.md) | Resident background service controlled by CLI and D-Bus | Accepted |
 | [0003](0003-hotkeys-run-workflows.md) | Hotkeys run user-defined workflows | Accepted |
 | [0004](0004-frozen-frame-region-selection.md) | Region selection over a frozen frame | Accepted |
@@ -21,3 +21,4 @@ A record's status is Proposed, Accepted or Superseded. Accepted records are not 
 | [0013](0013-capture-history.md) | Captures are kept in a SQLite history, shown in the main window | Accepted |
 | [0014](0014-workflows-and-hotkeys.md) | Workflows live in the config file, and hotkeys go through the GlobalShortcuts portal | Accepted |
 | [0015](0015-flatpak-sandbox.md) | The Flatpak asks for Wayland, the GPU, the network and the Pictures folder | Accepted |
+| [0016](0016-gnome-only.md) | Support GNOME only, capturing through the portals | Accepted |

@@ -8,7 +8,7 @@
   <summary>Capture your screen, then save or upload it</summary>
   <description>
     <p>
-      Tidepool is a screenshot tool for Wayland desktops. Capture a region, a window, a monitor or
+      Tidepool is a screenshot tool for GNOME. Capture a region, a window, a monitor or
       the whole desktop, then save it, upload it, or both, with the image or its link copied to the
       clipboard.
     </p>

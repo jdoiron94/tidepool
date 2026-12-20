@@ -64,4 +64,5 @@ The preview step and the cursor option from ADR-0003, and running workflows from
 ## Still to verify
 
 - KDE Plasma and Hyprland, which also have the GlobalShortcuts portal. Everything above was tried on GNOME 50 only, so the `ConfigureShortcuts` path hasn't run.
+  - Update 2026-12-20: Tidepool supports GNOME only ([ADR-0016](0016-gnome-only.md)), so these won't be checked. The Sway and Hyprland lines in Preferences only show where the portal is missing, which GNOME 48 and later never is.
 - Starting at login in a real session. The file that does it was checked, and Tidepool was started with the command in it.

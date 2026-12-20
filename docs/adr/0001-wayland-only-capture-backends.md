@@ -1,6 +1,6 @@
 # 1. Wayland only, with a capture backend per compositor family
 
-- Status: Accepted
+- Status: Superseded by [ADR-0016](0016-gnome-only.md), which supports GNOME only and captures through the portals
 - Date: 2026-11-29
 
 ## Context

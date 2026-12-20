@@ -39,6 +39,6 @@ Inside Flatpak, a command run while Tidepool is already running is forwarded to 
 
 - `cargo-sources.json` has to be regenerated whenever `Cargo.lock` changes. If it isn't, the Flatpak build in CI fails because a crate is missing.
 - The Flatpak and a native install share an app ID, so installing both mixes up their launchers, D-Bus activation, hotkeys and start-at-login entry. Use one or the other.
-- On Sway, the Flatpak can only capture through the portal (ADR-0007's update of 2026-11-29).
+- On Sway, the Flatpak can only capture through the portal (ADR-0007's update of 2026-11-29). Update 2026-12-20: Tidepool supports GNOME only ([ADR-0016](0016-gnome-only.md)), where the Flatpak and a native build both capture through the portal.
 - A save folder outside Pictures shows in Preferences, and is printed, as its document portal path rather than the path the user chose. The document portal can give the real path back (`GetHostPaths`) for showing it; Tidepool doesn't ask it yet.
 - The app icon (updated 2026-12-20) is a spiral shell from Fluent Emoji on a teal tile with capture marks. The first placeholder was a blue tile with selection marks, too close to Ubuntu's Screenshot icon for Flathub's rule that icons be distinct. The shell's MIT License is installed with the app. The metainfo gives Flathub sand and plum brand colours for its banners. Flathub still needs screenshots and release notes in the metainfo, which Tidepool doesn't have yet.

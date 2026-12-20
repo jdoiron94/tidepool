@@ -1,14 +1,10 @@
 # Tidepool feature scope
 
-Tidepool is a GUI screenshot utility for Wayland desktops. This file lists what v1 includes and what is deliberately left out. The reasoning behind each choice is in [the decision records](adr/README.md).
+Tidepool is a GUI screenshot utility for GNOME. This file lists what v1 includes and what is deliberately left out. The reasoning behind each choice is in [the decision records](adr/README.md).
 
 ## Supported desktops
 
-- GNOME (primary development and test target)
-- KDE Plasma
-- wlroots-based compositors (Sway, Hyprland)
-
-Wayland only, no X11 ([ADR-0001](adr/0001-wayland-only-capture-backends.md)).
+GNOME 48 or later, on Wayland only ([ADR-0016](adr/0016-gnome-only.md)). It's the only desktop Tidepool is developed and tested on. Captures go through xdg-desktop-portal.
 
 ## v1 features
 
@@ -16,11 +12,10 @@ Wayland only, no X11 ([ADR-0001](adr/0001-wayland-only-capture-backends.md)).
 
 - Capture modes: region, window, single monitor, all monitors
 - Region selection over a frozen frame, with a magnifier and live size readout ([ADR-0004](adr/0004-frozen-frame-region-selection.md)). By default the selection is captured when the mouse button is released; optionally it stays up to be moved, resized and nudged with the arrow keys until Enter is pressed
-- Snap the selection to window edges where the compositor shares window positions (Sway, Hyprland)
 - Repeat the last region
 - Delay timer
 - Option to include or hide the cursor
-- On GNOME and KDE, window capture goes through the system window picker
+- Window capture goes through GNOME's window picker
 
 ### Preview window
 
@@ -53,8 +48,8 @@ See [ADR-0006](adr/0006-upload-fallback-chain.md).
 See [ADR-0003](adr/0003-hotkeys-run-workflows.md) and [ADR-0014](adr/0014-workflows-and-hotkeys.md).
 
 - Each hotkey runs a workflow: a capture mode followed by after-capture steps (preview, save, upload, copy, notify)
-- Global hotkeys through the GlobalShortcuts portal where the desktop provides it
-- CLI commands to bind in the compositor config everywhere else
+- Global hotkeys through the GlobalShortcuts portal
+- A CLI command to run any workflow from scripts
 
 ### Preferences
 
@@ -78,7 +73,7 @@ See [ADR-0011](adr/0011-settings-window-edits-config-file.md).
 - Automated tests for capture backends and upload providers, with providers tested against a mock HTTP server
 - CI that lints, tests and builds the Flatpak on every pull request
 - Distribution through Flathub and the AUR
-- README with a demo GIF and a compositor support matrix
+- README with a demo GIF
 
 ## Out of scope
 
@@ -88,4 +83,5 @@ See [ADR-0011](adr/0011-settings-window-edits-config-file.md).
 - Auto-redaction suggestions
 - Screen recording and GIFs
 - Scrolling capture
-- X11
+- Snapping the selection to window edges, since GNOME doesn't tell apps where windows are
+- Desktops other than GNOME, such as KDE Plasma, Sway and Hyprland, and X11 ([ADR-0016](adr/0016-gnome-only.md))
