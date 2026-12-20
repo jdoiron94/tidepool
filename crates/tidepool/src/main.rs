@@ -12,6 +12,7 @@ mod preferences;
 mod runtime;
 mod secret;
 mod selector;
+mod tray;
 mod upload;
 mod uploader_form;
 mod uploaders;
@@ -143,9 +144,10 @@ fn main() -> glib::ExitCode {
     ]);
     app.set_accels_for_action("app.preferences", &["<Control>comma"]);
     app.set_accels_for_action("app.quit", &["<Control>q"]);
-    // Started in the background, at login or by a notification. A command that's run while
-    // Tidepool isn't running leaves the hotkeys alone, so that it ends when it's done.
     app.connect_startup(|app| {
+        tray::follow_hotkeys(app);
+        // Started in the background, at login or by a notification. A command that's run while
+        // Tidepool isn't running leaves the hotkeys alone, so that it ends when it's done.
         if app.flags().contains(gio::ApplicationFlags::IS_SERVICE) {
             hotkeys::start(app);
         }

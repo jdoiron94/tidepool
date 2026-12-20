@@ -22,3 +22,4 @@ A record's status is Proposed, Accepted or Superseded. Accepted records are not 
 | [0014](0014-workflows-and-hotkeys.md) | Workflows live in the config file, and hotkeys go through the GlobalShortcuts portal | Accepted |
 | [0015](0015-flatpak-sandbox.md) | The Flatpak asks for Wayland, the GPU, the network and the Pictures folder | Accepted |
 | [0016](0016-gnome-only.md) | Support GNOME only, capturing through the portals | Accepted |
+| [0017](0017-tray-icon.md) | A tray icon while hotkeys keep Tidepool running | Accepted |

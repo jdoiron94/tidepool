@@ -30,6 +30,8 @@ gtk = { package = "gtk4", version = "0.11", features = ["v4_18"] }
 pipewire = "0.10"
 rustix = { version = "1.1", features = ["fs", "termios"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+# The tray icon, a StatusNotifierItem (ADR-0017). It brings zbus 5, beside ashpd's zbus 6.
+ksni = { version = "0.3", default-features = false, features = ["tokio"] }
 # Secret Service on the host, or the Secret portal inside Flatpak (ADR-0006).
 oo7 = { version = "0.7", default-features = false, features = ["tokio", "native_crypto"] }
 regex = "1"

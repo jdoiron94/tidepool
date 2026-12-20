@@ -21,7 +21,9 @@ Inside Flatpak, a command run while Tidepool is already running is forwarded to 
   - `--device=dri`, so GTK draws with the GPU
   - `--share=network`, for uploads
   - `--filesystem=xdg-pictures`, for the default save folder, other folders in Pictures under the paths the user knows, and the Screenshot portal's file
+  - Update 2026-12-20: `--talk-name=org.kde.StatusNotifierWatcher`, to show the tray icon ([ADR-0017](0017-tray-icon.md))
 - **No other files, and no D-Bus names beyond the app's own.** Everything else goes through portals. A save folder outside Pictures can still be chosen in Preferences: the file chooser portal shares it with Tidepool for good, and Tidepool saves to it under its document portal path.
+  - Update 2026-12-20: apart from the tray's watcher, which Tidepool only talks to ([ADR-0017](0017-tray-icon.md)).
 - **Each Tidepool process in a Flatpak owns a D-Bus name under the app ID**, `io.github.jdoiron94.Tidepool.CommandLine.` followed by its connection's unique name, so the proxy lets the running instance answer a command it forwarded.
 - **The Flatpak keeps its own config and history**, in `~/.var/app/io.github.jdoiron94.Tidepool`, apart from a native install's.
 - **Commands for a compositor's config start the Flatpak through `flatpak run io.github.jdoiron94.Tidepool`**, since its `tidepool` isn't on the host's `PATH`. Tidepool knows it's in a Flatpak from `/.flatpak-info`.

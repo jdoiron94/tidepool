@@ -167,7 +167,7 @@ pub fn start(app: &adw::Application) {
             let Some(app) = app.upgrade() else { return };
             match event {
                 Event::Status(status) => show(status),
-                Event::Pressed(name) => capture::run_for_hotkey(&app, &name),
+                Event::Pressed(name) => capture::run_in_background(&app, &name, Duration::ZERO),
                 Event::Declined => turn_off(),
             }
         }
@@ -233,6 +233,15 @@ fn turn_off() {
         Ok(_) => refresh(),
         Err(err) => tracing::warn!("could not turn hotkeys off: {err:#}"),
     }
+}
+
+/// Whether the hotkeys are keeping Tidepool running, to wait for a key press.
+pub fn keep_running() -> bool {
+    SERVICE.with_borrow(|service| {
+        service
+            .as_ref()
+            .is_some_and(|service| service.hold.is_some())
+    })
 }
 
 pub fn status() -> Status {

@@ -25,6 +25,12 @@ install_data(
   install_dir: datadir / 'icons' / 'hicolor' / 'scalable' / 'apps',
 )
 
+# The monochrome icon for the tray, which GNOME recolours to suit the top bar (ADR-0017).
+install_data(
+  'icons/hicolor/symbolic/apps/@0@-symbolic.svg'.format(app_id),
+  install_dir: datadir / 'icons' / 'hicolor' / 'symbolic' / 'apps',
+)
+
 # The icon's shell is from Fluent Emoji, whose MIT License has to go with it.
 install_data(
   'icons/fluent-emoji-LICENSE',

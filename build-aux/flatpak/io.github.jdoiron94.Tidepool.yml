@@ -24,6 +24,8 @@ finish-args:
   # The default save folder, ~/Pictures/Tidepool, and any other folder in Pictures. It also lets
   # Tidepool remove the file GNOME's Screenshot portal leaves in Pictures for it to read.
   - --filesystem=xdg-pictures
+  # The tray icon, registered under the connection's own name (ADR-0017).
+  - --talk-name=org.kde.StatusNotifierWatcher
 build-options:
   append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm21/bin
   prepend-ld-library-path: /usr/lib/sdk/llvm21/lib

@@ -19,6 +19,7 @@ gio.workspace = true
 glib-unix.workspace = true
 gtk.workspace = true
 image.workspace = true
+ksni.workspace = true
 reqwest.workspace = true
 rustix.workspace = true
 tidepool-capture.workspace = true

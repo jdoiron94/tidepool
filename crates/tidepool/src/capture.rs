@@ -687,17 +687,21 @@ async fn save(encoded: &Encoded, folder: Option<PathBuf>, stem: String) -> anyho
         .await?
 }
 
-/// Runs the workflow called `name` for its hotkey. A notification says how it went, if the
-/// workflow shows one or something goes wrong.
-pub fn run_for_hotkey(app: &adw::Application, name: &str) {
+/// Runs the workflow called `name` for its hotkey or the tray's menu, waiting at least `wait`
+/// before capturing. A notification says how it went, if the workflow shows one or something goes
+/// wrong.
+pub fn run_in_background(app: &adw::Application, name: &str, wait: Duration) {
     let Some(capturing) = Capturing::begin() else {
         tracing::info!(
             name,
-            "a capture is already in progress, so the hotkey is ignored"
+            "a capture is already in progress, so the workflow isn't run"
         );
         return;
     };
-    let options = Options::for_workflow_called(name);
+    let options = Options::for_workflow_called(name).map(|options| Options {
+        delay: options.delay.max(wait),
+        ..options
+    });
     let when = match &options {
         Ok(options) => options.notify,
         Err(_) => notify::When::Problems,

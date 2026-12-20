@@ -63,7 +63,7 @@ See [ADR-0011](adr/0011-settings-window-edits-config-file.md).
 
 - History window: thumbnails, copy again, open, upload again, delete the remote copy ([ADR-0013](adr/0013-capture-history.md))
 - Desktop notifications with actions (Copy URL, Open, Delete)
-- Tray icon
+- Tray icon while hotkeys keep Tidepool running, with a menu that runs workflows and opens History and Preferences. GNOME shows it through the AppIndicator extension ([ADR-0017](adr/0017-tray-icon.md))
 - CLI and D-Bus interface for scripting ([ADR-0002](adr/0002-resident-service-cli-dbus.md))
 
 ### Project quality
