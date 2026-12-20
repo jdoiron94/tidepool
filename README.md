@@ -102,8 +102,6 @@ tidepool run region-upload
 
 To run them with keys, turn on Run Workflows with Keyboard Shortcuts on the same page. On GNOME, a dialog lists the workflows: click the pencil next to one to choose its keys, then Add. To set or change one workflow's keys later, choose Set Shortcut in its menu, or Set on its page, which shows its keys. GNOME's dialog then comes up again, listing every workflow with its keys. Cancelling it keeps the keys as they were. The one exception is when every workflow already has keys: GNOME then has to forget the workflow's keys before it will ask, so Tidepool warns you first, and cancelling leaves that workflow without keys. The keys can also be changed in Settings › Apps › Tidepool › Global Shortcuts. Tidepool then starts when you log in and keeps running in the background. Quit in the main menu stops it, and the hotkeys with it, until you open it again or next log in. GNOME only offers this once Tidepool is installed with its launcher; see [Installing](#installing). It may also ask once more to allow screenshots.
 
-On desktops without global shortcuts for apps, such as Sway, that page has lines to paste into the compositor's config instead. Those desktops aren't supported, and the lines are untested.
-
 Workflows are kept in `~/.config/tidepool/config.toml`:
 
 ```toml

@@ -16,6 +16,7 @@ Wayland apps cannot register global hotkeys themselves. The GlobalShortcuts port
 - Tidepool ships default workflows covering the common cases: region, window and full screen, each in a save version and an upload version.
 - Where the GlobalShortcuts portal is available, Tidepool registers one shortcut per workflow through it. The desktop has the final say over which keys are used and may ask the user to confirm them in system settings.
 - Where the portal is missing, the settings page shows the exact command for each workflow and a ready-to-paste keybinding snippet for Sway or Hyprland.
+  - Update 2026-12-20: Tidepool supports GNOME only ([ADR-0016](0016-gnome-only.md)), so the Sway and Hyprland snippets were removed. Each workflow's command can still be copied with Copy Command in its menu.
 
 ## Consequences
 

@@ -43,8 +43,8 @@ fn in_flatpak() -> bool {
     std::path::Path::new("/.flatpak-info").exists()
 }
 
-/// What starts Tidepool from a shell or a compositor's config. The Flatpak's `tidepool` is only
-/// on the sandbox's `PATH`, so it's started through `flatpak run`.
+/// What starts Tidepool from a shell, as in a workflow's copied command. The Flatpak's `tidepool`
+/// is only on the sandbox's `PATH`, so it's started through `flatpak run`.
 fn shell_program() -> String {
     match in_flatpak() {
         true => format!("flatpak run {APP_ID}"),

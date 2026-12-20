@@ -34,6 +34,7 @@ Trying the portal on GNOME 50 showed that:
 - **If the user cancels the dialog**, the shortcuts the desktop knows are registered again without the ones asked about. If it knows none and the user was being offered hotkeys, they're turned off in the config file, so that Tidepool doesn't ask again at every login. A refusal within half a second is the desktop's own and not an answer, so it's retried instead.
 - **Tidepool tells the portal its app ID on a separate connection used only for shortcuts and starting at login.** The portal keeps permissions by app ID. Doing so on the connection captures use would make GNOME ask again whether Tidepool may take screenshots.
 - **Where the portal is missing**, Preferences offers the workflows' commands as lines to paste into Sway's or Hyprland's config. The lines are commented out, since the keys are the user's to choose.
+  - Update 2026-12-20: removed, since Tidepool supports GNOME only ([ADR-0016](0016-gnome-only.md)). Copy Command in a workflow's menu still gives its command.
 
 ## Options considered
 
@@ -64,5 +65,5 @@ The preview step and the cursor option from ADR-0003, and running workflows from
 ## Still to verify
 
 - KDE Plasma and Hyprland, which also have the GlobalShortcuts portal. Everything above was tried on GNOME 50 only, so the `ConfigureShortcuts` path hasn't run.
-  - Update 2026-12-20: Tidepool supports GNOME only ([ADR-0016](0016-gnome-only.md)), so these won't be checked. The Sway and Hyprland lines in Preferences only show where the portal is missing, which GNOME 48 and later never is.
+  - Update 2026-12-20: Tidepool supports GNOME only ([ADR-0016](0016-gnome-only.md)), so these won't be checked.
 - Starting at login in a real session. The file that does it was checked, and Tidepool was started with the command in it.

@@ -28,5 +28,5 @@ Only the portal backend has been built, and everything Tidepool does has only be
 - Tidepool is limited to what GNOME's portals allow. Window capture shows GNOME's window picker, the first screenshot may ask for permission, and the selector is a fullscreen window on each monitor.
 - Snapping the selection to window edges is out of scope, because GNOME doesn't tell apps where windows are.
 - Every copy goes through a focused Tidepool window ([ADR-0009](0009-clipboard-writes-need-focus.md), [ADR-0010](0010-own-wayland-clipboard-source.md)).
-- Preferences still has lines for Sway's and Hyprland's config, built before this decision for desktops without the GlobalShortcuts portal. They only show where that portal is missing, so GNOME 48 and later never shows them, and they are untested.
+- Preferences no longer offers lines for Sway's and Hyprland's config, which were built before this decision for desktops without the GlobalShortcuts portal. Copy Command in a workflow's menu still gives the command that runs it.
 - Supporting another desktop later needs a new record and a real setup to test it on.

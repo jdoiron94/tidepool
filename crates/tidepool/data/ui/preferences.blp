@@ -142,44 +142,6 @@ template $TidepoolPreferences: Adw.PreferencesDialog {
         title: _("Run Workflows with Keyboard Shortcuts");
         subtitle: _("Tidepool starts when you log in and keeps running in the background");
       }
-
-      Adw.ActionRow sway_row {
-        title: _("Sway");
-        subtitle: _("Lines for ~/.config/sway/config");
-        activatable-widget: copy_sway_button;
-        visible: false;
-
-        [suffix]
-        Gtk.Button copy_sway_button {
-          icon-name: "edit-copy-symbolic";
-          tooltip-text: _("Copy");
-          valign: center;
-          action-name: "preferences.copy-sway";
-
-          styles [
-            "flat",
-          ]
-        }
-      }
-
-      Adw.ActionRow hyprland_row {
-        title: _("Hyprland");
-        subtitle: _("Lines for ~/.config/hypr/hyprland.conf");
-        activatable-widget: copy_hyprland_button;
-        visible: false;
-
-        [suffix]
-        Gtk.Button copy_hyprland_button {
-          icon-name: "edit-copy-symbolic";
-          tooltip-text: _("Copy");
-          valign: center;
-          action-name: "preferences.copy-hyprland";
-
-          styles [
-            "flat",
-          ]
-        }
-      }
     }
 
     Adw.PreferencesGroup workflows_group {

@@ -246,37 +246,6 @@ impl Workflow {
     }
 }
 
-/// Lines for Sway's config that bind each workflow to a key. They're commented out, since the
-/// keys are the user's to choose.
-pub fn sway_bindings(workflows: &[Workflow], program: &str) -> String {
-    bindings(workflows, program, "$mod+Print", |command| {
-        format!("bindsym KEY exec {command}")
-    })
-}
-
-/// Lines for Hyprland's config that bind each workflow to a key, as [`sway_bindings`] does for
-/// Sway.
-pub fn hyprland_bindings(workflows: &[Workflow], program: &str) -> String {
-    bindings(workflows, program, "SUPER, Print", |command| {
-        format!("bind = KEY, exec, {command}")
-    })
-}
-
-fn bindings(
-    workflows: &[Workflow],
-    program: &str,
-    example: &str,
-    line: impl Fn(&str) -> String,
-) -> String {
-    let mut text = format!(
-        "# Tidepool: remove the # in front of a workflow and change KEY, such as to {example}\n"
-    );
-    for workflow in workflows {
-        let _ = writeln!(text, "# {}", line(&workflow.command(program)));
-    }
-    text
-}
-
 /// `text` as one word of a shell command.
 fn shell_quote(text: &str) -> Cow<'_, str> {
     let plain = |c: char| c.is_ascii_alphanumeric() || "-_./:@%+".contains(c);
@@ -377,27 +346,6 @@ mod tests {
         assert_eq!(
             Workflow::new("Upload a region").command(flatpak),
             "flatpak run io.github.jdoiron94.Tidepool run 'Upload a region'"
-        );
-        assert!(
-            sway_bindings(&[Workflow::new("region-save")], flatpak).contains(
-                "\n# bindsym KEY exec flatpak run io.github.jdoiron94.Tidepool run region-save\n"
-            )
-        );
-    }
-
-    #[test]
-    fn compositor_bindings_do_nothing_until_a_key_is_chosen() {
-        let workflows = [Workflow::new("region-save"), Workflow::new("two words")];
-        assert_eq!(
-            sway_bindings(&workflows, "tidepool"),
-            "# Tidepool: remove the # in front of a workflow and change KEY, such as to \
-             $mod+Print\n\
-             # bindsym KEY exec tidepool run region-save\n\
-             # bindsym KEY exec tidepool run 'two words'\n"
-        );
-        assert!(
-            hyprland_bindings(&workflows, "tidepool")
-                .contains("\n# bind = KEY, exec, tidepool run region-save\n")
         );
     }
 }

@@ -23,7 +23,7 @@ use tidepool_core::{
     file_name::{self, FileNameTemplate, NameContext},
     output::ImageFormat,
     secrets,
-    workflow::{self, Workflow},
+    workflow::Workflow,
 };
 
 use crate::{
@@ -74,10 +74,6 @@ mod imp {
         pub hotkeys_group: TemplateChild<adw::PreferencesGroup>,
         #[template_child]
         pub hotkeys_row: TemplateChild<adw::SwitchRow>,
-        #[template_child]
-        pub sway_row: TemplateChild<adw::ActionRow>,
-        #[template_child]
-        pub hyprland_row: TemplateChild<adw::ActionRow>,
         #[template_child]
         pub workflows_group: TemplateChild<adw::PreferencesGroup>,
         #[template_child]
@@ -145,16 +141,6 @@ mod imp {
             klass.install_action("preferences.add-workflow", None, |dialog, _, _| {
                 dialog.open_workflow_form(WorkflowForm::new_workflow);
             });
-            klass.install_action_async("preferences.copy-sway", None, |dialog, _, _| async move {
-                dialog.copy_bindings(workflow::sway_bindings).await;
-            });
-            klass.install_action_async(
-                "preferences.copy-hyprland",
-                None,
-                |dialog, _, _| async move {
-                    dialog.copy_bindings(workflow::hyprland_bindings).await;
-                },
-            );
         }
 
         fn instance_init(obj: &glib::subclass::InitializingObject<Self>) {
@@ -313,8 +299,6 @@ impl TidepoolPreferences {
         // It can still be turned off, if it was on before.
         imp.hotkeys_row
             .set_sensitive(!unsupported || imp.hotkeys_row.is_active());
-        imp.sway_row.set_visible(unsupported);
-        imp.hyprland_row.set_visible(unsupported);
         for row in imp.workflow_rows.borrow().iter() {
             let keys = match &status {
                 Status::On(keys) => keys.get(&row.workflow.name),
@@ -719,20 +703,6 @@ impl TidepoolPreferences {
         alert.set_default_response(Some("cancel"));
         alert.set_close_response("cancel");
         alert.choose_future(Some(self)).await == "remove"
-    }
-
-    /// Copies lines that bind the workflows to keys in a compositor's config.
-    async fn copy_bindings(&self, bindings: fn(&[Workflow], &str) -> String) {
-        let workflows = self
-            .imp()
-            .config
-            .borrow()
-            .as_ref()
-            .map(|config| config.workflows.clone());
-        if let Some(workflows) = workflows {
-            let lines = bindings(&workflows, &crate::shell_program());
-            self.copy_text(&lines, "Lines copied").await;
-        }
     }
 
     async fn copy_text(&self, text: &str, done: &str) {
