@@ -12,6 +12,7 @@ Wayland apps cannot register global hotkeys themselves. The GlobalShortcuts port
 ## Decision
 
 - A **workflow** is a capture mode, its options (delay, cursor), and an ordered list of after-capture steps: preview, save, upload, copy image or URL, notify.
+  - Update 2026-12-20: the cursor option is dropped. GNOME's Screenshot portal, which region, monitor and whole-desktop captures go through ([ADR-0016](0016-gnome-only.md)), always leaves the cursor out and offers no option to include it. Only the ScreenCast portal could draw it in, at the cost of GNOME's screen-sharing dialog and indicator.
 - Users create and edit workflows in settings. Hotkeys, the tray menu, the CLI and D-Bus all refer to a workflow by name, for example `tidepool run region-upload`.
 - Tidepool ships default workflows covering the common cases: region, window and full screen, each in a save version and an upload version.
 - Where the GlobalShortcuts portal is available, Tidepool registers one shortcut per workflow through it. The desktop has the final say over which keys are used and may ask the user to confirm them in system settings.

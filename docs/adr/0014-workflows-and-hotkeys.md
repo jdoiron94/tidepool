@@ -62,6 +62,8 @@ Trying the portal on GNOME 50 showed that:
 
 The preview step and the cursor option from ADR-0003, and running workflows from a tray menu or over D-Bus.
 
+- Update 2026-12-20: the cursor option is dropped (ADR-0003's update of 2026-12-20).
+
 ## Still to verify
 
 - KDE Plasma and Hyprland, which also have the GlobalShortcuts portal. Everything above was tried on GNOME 50 only, so the `ConfigureShortcuts` path hasn't run.
