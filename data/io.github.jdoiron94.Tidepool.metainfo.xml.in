@@ -31,6 +31,12 @@
   <url type="bugtracker">https://github.com/jdoiron94/tidepool/issues</url>
   <url type="vcs-browser">https://github.com/jdoiron94/tidepool</url>
 
+  <!-- Behind the icon in software centres: sand, and a plum like the inside of its shell. -->
+  <branding>
+    <color type="primary" scheme_preference="light">#f5d6a4</color>
+    <color type="primary" scheme_preference="dark">#6b2f4f</color>
+  </branding>
+
   <content_rating type="oars-1.1" />
   <supports>
     <control>pointing</control>

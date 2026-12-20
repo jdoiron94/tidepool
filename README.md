@@ -200,3 +200,5 @@ Running `tidepool` again while it's already running forwards the command to the 
 ## License
 
 Tidepool is free software, licensed under the [GNU General Public License v3.0 or later](LICENSE).
+
+The shell in the app icon is "Spiral shell" from [Fluent Emoji](https://github.com/microsoft/fluentui-emoji), copyright Microsoft Corporation, under the [MIT License](data/icons/fluent-emoji-LICENSE). Builds install that licence to `share/licenses/io.github.jdoiron94.Tidepool`.

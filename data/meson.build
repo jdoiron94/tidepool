@@ -25,6 +25,12 @@ install_data(
   install_dir: datadir / 'icons' / 'hicolor' / 'scalable' / 'apps',
 )
 
+# The icon's shell is from Fluent Emoji, whose MIT License has to go with it.
+install_data(
+  'icons/fluent-emoji-LICENSE',
+  install_dir: datadir / 'licenses' / app_id,
+)
+
 # What software centres such as GNOME Software and Flathub show about Tidepool.
 metainfo_file = configure_file(
   input: '@0@.metainfo.xml.in'.format(app_id),
