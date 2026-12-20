@@ -611,7 +611,7 @@ impl TidepoolPreferences {
                 #[weak(rename_to = dialog)]
                 self,
                 #[strong(rename_to = command)]
-                workflow.command(),
+                workflow.command(&crate::shell_program()),
                 move || {
                     let command = command.clone();
                     glib::spawn_future_local(async move {
@@ -722,7 +722,7 @@ impl TidepoolPreferences {
     }
 
     /// Copies lines that bind the workflows to keys in a compositor's config.
-    async fn copy_bindings(&self, bindings: fn(&[Workflow]) -> String) {
+    async fn copy_bindings(&self, bindings: fn(&[Workflow], &str) -> String) {
         let workflows = self
             .imp()
             .config
@@ -730,7 +730,8 @@ impl TidepoolPreferences {
             .as_ref()
             .map(|config| config.workflows.clone());
         if let Some(workflows) = workflows {
-            self.copy_text(&bindings(&workflows), "Lines copied").await;
+            let lines = bindings(&workflows, &crate::shell_program());
+            self.copy_text(&lines, "Lines copied").await;
         }
     }
 

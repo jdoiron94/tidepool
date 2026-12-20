@@ -1,0 +1,46 @@
+# Builds Tidepool from this checkout as a Flatpak (ADR-0007, ADR-0015). From the top of the repo:
+#
+#   flatpak-builder --user --install --install-deps-from=flathub --force-clean \
+#     _flatpak/app build-aux/flatpak/io.github.jdoiron94.Tidepool.yml
+#
+# The build can't reach the network, so cargo-sources.json lists every crate in Cargo.lock for
+# flatpak-builder to download first. Regenerate it whenever Cargo.lock changes; see the README.
+id: io.github.jdoiron94.Tidepool
+runtime: org.gnome.Platform
+runtime-version: '50'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  # libclang, to generate PipeWire's bindings. The SDK doesn't include it.
+  - org.freedesktop.Sdk.Extension.llvm21
+command: tidepool
+finish-args:
+  # Wayland only, with no X11 fallback (ADR-0001).
+  - --socket=wayland
+  # Lets GTK draw with the GPU.
+  - --device=dri
+  # Uploads.
+  - --share=network
+  # The default save folder, ~/Pictures/Tidepool, and any other folder in Pictures. It also lets
+  # Tidepool remove the file GNOME's Screenshot portal leaves in Pictures for it to read.
+  - --filesystem=xdg-pictures
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm21/bin
+  prepend-ld-library-path: /usr/lib/sdk/llvm21/lib
+  env:
+    CARGO_HOME: /run/build/tidepool/cargo
+    CARGO_NET_OFFLINE: 'true'
+modules:
+  - name: tidepool
+    buildsystem: meson
+    sources:
+      - type: dir
+        path: ../..
+        # Build output, which can run to tens of gigabytes, and the experiments.
+        skip:
+          - .flatpak-builder
+          - _build
+          - _flatpak
+          - spikes
+          - target
+      - cargo-sources.json

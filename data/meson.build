@@ -20,7 +20,30 @@ configure_file(
   install_dir: datadir / 'dbus-1' / 'services',
 )
 
+install_data(
+  'icons/hicolor/scalable/apps/@0@.svg'.format(app_id),
+  install_dir: datadir / 'icons' / 'hicolor' / 'scalable' / 'apps',
+)
+
+# What software centres such as GNOME Software and Flathub show about Tidepool.
+metainfo_file = configure_file(
+  input: '@0@.metainfo.xml.in'.format(app_id),
+  output: '@0@.metainfo.xml'.format(app_id),
+  configuration: data_conf,
+  install: true,
+  install_dir: datadir / 'metainfo',
+)
+
 desktop_file_validate = find_program('desktop-file-validate', required: false)
 if desktop_file_validate.found()
   test('validate-desktop-file', desktop_file_validate, args: [desktop_file])
+endif
+
+appstreamcli = find_program('appstreamcli', required: false)
+if appstreamcli.found()
+  test(
+    'validate-metainfo',
+    appstreamcli,
+    args: ['validate', '--no-net', '--explain', metainfo_file],
+  )
 endif

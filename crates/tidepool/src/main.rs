@@ -38,6 +38,66 @@ use crate::{
 
 const APP_ID: &str = "io.github.jdoiron94.Tidepool";
 
+/// Whether Tidepool is running as a Flatpak (ADR-0015).
+fn in_flatpak() -> bool {
+    std::path::Path::new("/.flatpak-info").exists()
+}
+
+/// What starts Tidepool from a shell or a compositor's config. The Flatpak's `tidepool` is only
+/// on the sandbox's `PATH`, so it's started through `flatpak run`.
+fn shell_program() -> String {
+    match in_flatpak() {
+        true => format!("flatpak run {APP_ID}"),
+        false => "tidepool".to_owned(),
+    }
+}
+
+/// Lets the running instance answer a command line this process forwards to it, inside Flatpak.
+///
+/// The running instance prints a command's output and errors by calling back to the process that
+/// forwarded it (ADR-0002). Flatpak's D-Bus proxy only lets those calls through to a connection
+/// that owns a name under the app ID, so without one the output is lost and only the exit status
+/// arrives. GApplication forwards over GLib's shared session connection, so a name owned on it
+/// covers that, as long as the connection is kept: GLib closes it once nothing holds it, and
+/// GApplication would then open another without the name.
+fn answerable_in_flatpak() -> Option<gio::DBusConnection> {
+    if !in_flatpak() {
+        return None;
+    }
+    let bus = match gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) {
+        Ok(bus) => bus,
+        Err(err) => {
+            tracing::debug!(%err, "could not connect to own a name to be answered on");
+            return None;
+        }
+    };
+    let unique = bus.unique_name().unwrap_or_default();
+    // DBUS_NAME_FLAG_DO_NOT_QUEUE: the name is this connection's alone anyway.
+    let request = (command_line_name(&unique), 4u32).to_variant();
+    let owned = bus.call_sync(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "RequestName",
+        Some(&request),
+        None,
+        gio::DBusCallFlags::NONE,
+        -1,
+        gio::Cancellable::NONE,
+    );
+    if let Err(err) = owned {
+        tracing::debug!(%err, "could not own a name to be answered on");
+    }
+    Some(bus)
+}
+
+/// The name this process owns to be answered on, from its connection's unique name, such as
+/// `:1.202`. A unique name can't be part of a well-known one as it is.
+fn command_line_name(unique: &str) -> String {
+    let id = unique.trim_start_matches(':').replace('.', "_");
+    format!("{APP_ID}.CommandLine.c{id}")
+}
+
 /// State shared by command-line invocations handled in this process.
 #[derive(Default)]
 struct Invocations {
@@ -62,6 +122,7 @@ fn main() -> glib::ExitCode {
 
     gio::resources_register_include!("tidepool.gresource")
         .expect("failed to register bundled resources");
+    let _answerable = answerable_in_flatpak();
 
     // Command lines are handled by the primary instance, so a command run while Tidepool is
     // already running is forwarded to it (ADR-0002).
@@ -253,6 +314,13 @@ mod tests {
 
     use super::*;
     use crate::{capture::Mode, notify::When, selector::CaptureOn};
+
+    #[test]
+    fn the_name_to_be_answered_on_comes_from_the_unique_name() {
+        let name = command_line_name(":1.202");
+        assert_eq!(name, "io.github.jdoiron94.Tidepool.CommandLine.c1_202");
+        assert!(gio::dbus_is_name(&name) && !gio::dbus_is_unique_name(&name));
+    }
 
     #[test]
     fn capture_flags_win_over_preferences() {

@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="water" x1="0" y1="16" x2="0" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#62a0ea"/>
+      <stop offset="1" stop-color="#1c71d8"/>
+    </linearGradient>
+    <clipPath id="face">
+      <rect x="12" y="16" width="104" height="88" rx="20"/>
+    </clipPath>
+  </defs>
+  <rect x="12" y="24" width="104" height="88" rx="20" fill="#1a5fb4"/>
+  <rect x="12" y="16" width="104" height="88" rx="20" fill="url(#water)"/>
+  <g clip-path="url(#face)">
+    <path d="M12 72c13-9 26-9 39 0s26 9 39 0 26-9 39 0v40H12z" fill="#99c1f1" opacity="0.55"/>
+    <path d="M12 86c13-8 26-8 39 0s26 8 39 0 26-8 39 0v30H12z" fill="#1a5fb4" opacity="0.6"/>
+  </g>
+  <g fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M32 46V36h10"/>
+    <path d="M86 36h10v10"/>
+    <path d="M96 74v10H86"/>
+    <path d="M42 84H32V74"/>
+  </g>
+</svg>

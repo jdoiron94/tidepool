@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>@app_id@</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <name>Tidepool</name>
+  <summary>Capture your screen, then save or upload it</summary>
+  <description>
+    <p>
+      Tidepool is a screenshot tool for Wayland desktops. Capture a region, a window, a monitor or
+      the whole desktop, then save it, upload it, or both, with the image or its link copied to the
+      clipboard.
+    </p>
+    <ul>
+      <li>Select a region over a frozen frame of the screen</li>
+      <li>Save as PNG, JPEG or WebP, named from a template</li>
+      <li>Upload to your own HTTP hosts, including ShareX custom uploaders, or to S3-compatible
+        storage, trying each in turn until one succeeds</li>
+      <li>Run workflows such as “select a region, upload it and copy the link” with keyboard
+        shortcuts</li>
+      <li>Keep a history of captures and their links, and delete uploads from it</li>
+    </ul>
+  </description>
+
+  <developer id="io.github.jdoiron94">
+    <name>Jacob</name>
+  </developer>
+  <launchable type="desktop-id">@app_id@.desktop</launchable>
+  <url type="homepage">https://github.com/jdoiron94/tidepool</url>
+  <url type="bugtracker">https://github.com/jdoiron94/tidepool/issues</url>
+  <url type="vcs-browser">https://github.com/jdoiron94/tidepool</url>
+
+  <content_rating type="oars-1.1" />
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <provides>
+    <binary>tidepool</binary>
+    <dbus type="user">@app_id@</dbus>
+  </provides>
+</component>

@@ -239,34 +239,40 @@ impl Workflow {
     }
 
     /// The command that runs it, to bind to a key where the desktop has no global shortcuts for
-    /// apps.
-    pub fn command(&self) -> String {
-        format!("tidepool run {}", shell_quote(&self.name))
+    /// apps. `program` is what starts Tidepool from a shell: `tidepool`, or `flatpak run` and the
+    /// app ID for the Flatpak.
+    pub fn command(&self, program: &str) -> String {
+        format!("{program} run {}", shell_quote(&self.name))
     }
 }
 
 /// Lines for Sway's config that bind each workflow to a key. They're commented out, since the
 /// keys are the user's to choose.
-pub fn sway_bindings(workflows: &[Workflow]) -> String {
-    bindings(workflows, "$mod+Print", |command| {
+pub fn sway_bindings(workflows: &[Workflow], program: &str) -> String {
+    bindings(workflows, program, "$mod+Print", |command| {
         format!("bindsym KEY exec {command}")
     })
 }
 
 /// Lines for Hyprland's config that bind each workflow to a key, as [`sway_bindings`] does for
 /// Sway.
-pub fn hyprland_bindings(workflows: &[Workflow]) -> String {
-    bindings(workflows, "SUPER, Print", |command| {
+pub fn hyprland_bindings(workflows: &[Workflow], program: &str) -> String {
+    bindings(workflows, program, "SUPER, Print", |command| {
         format!("bind = KEY, exec, {command}")
     })
 }
 
-fn bindings(workflows: &[Workflow], example: &str, line: impl Fn(&str) -> String) -> String {
+fn bindings(
+    workflows: &[Workflow],
+    program: &str,
+    example: &str,
+    line: impl Fn(&str) -> String,
+) -> String {
     let mut text = format!(
         "# Tidepool: remove the # in front of a workflow and change KEY, such as to {example}\n"
     );
     for workflow in workflows {
-        let _ = writeln!(text, "# {}", line(&workflow.command()));
+        let _ = writeln!(text, "# {}", line(&workflow.command(program)));
     }
     text
 }
@@ -359,24 +365,38 @@ mod tests {
 
     #[test]
     fn commands_quote_names_that_need_it() {
-        let command = |name: &str| Workflow::new(name).command();
+        let command = |name: &str| Workflow::new(name).command("tidepool");
         assert_eq!(command("region-upload"), "tidepool run region-upload");
         assert_eq!(command("Upload a region"), "tidepool run 'Upload a region'");
         assert_eq!(command("it's $HOME"), r"tidepool run 'it'\''s $HOME'");
     }
 
     #[test]
+    fn commands_start_tidepool_the_way_they_are_told() {
+        let flatpak = "flatpak run io.github.jdoiron94.Tidepool";
+        assert_eq!(
+            Workflow::new("Upload a region").command(flatpak),
+            "flatpak run io.github.jdoiron94.Tidepool run 'Upload a region'"
+        );
+        assert!(
+            sway_bindings(&[Workflow::new("region-save")], flatpak).contains(
+                "\n# bindsym KEY exec flatpak run io.github.jdoiron94.Tidepool run region-save\n"
+            )
+        );
+    }
+
+    #[test]
     fn compositor_bindings_do_nothing_until_a_key_is_chosen() {
         let workflows = [Workflow::new("region-save"), Workflow::new("two words")];
         assert_eq!(
-            sway_bindings(&workflows),
+            sway_bindings(&workflows, "tidepool"),
             "# Tidepool: remove the # in front of a workflow and change KEY, such as to \
              $mod+Print\n\
              # bindsym KEY exec tidepool run region-save\n\
              # bindsym KEY exec tidepool run 'two words'\n"
         );
         assert!(
-            hyprland_bindings(&workflows)
+            hyprland_bindings(&workflows, "tidepool")
                 .contains("\n# bind = KEY, exec, tidepool run region-save\n")
         );
     }

@@ -48,6 +48,27 @@ meson install -C _build
 
 This puts `tidepool` in `~/.local/bin`, which needs to be on your `PATH`. Ubuntu's default `~/.profile` adds it at login if the folder exists.
 
+### Flatpak
+
+To build and install Tidepool as a Flatpak instead, you need `flatpak` and `flatpak-builder`, with Flathub added:
+
+```sh
+sudo apt install flatpak flatpak-builder
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak-builder --user --install --install-deps-from=flathub --force-clean \
+  _flatpak/app build-aux/flatpak/io.github.jdoiron94.Tidepool.yml
+```
+
+The first build downloads the GNOME 50 SDK and Rust, a few gigabytes. Then start Tidepool from the app grid, or from a terminal with `flatpak run io.github.jdoiron94.Tidepool`, followed by any command in [Usage](#usage), such as `flatpak run io.github.jdoiron94.Tidepool capture region`.
+
+The Flatpak can save to your Pictures folder, or to another folder once you choose it in Preferences, which then shows it under a path like `/run/user/1000/doc/5434dcf5/Shots`: that's how Flatpak shares a folder with an app. It keeps its config and history in `~/.var/app/io.github.jdoiron94.Tidepool` instead of `~/.config/tidepool` and `~/.local/share/tidepool`. Don't install both it and the Meson build: they share an app ID, so the desktop would mix up their launchers and hotkeys. See [ADR-0015](docs/adr/0015-flatpak-sandbox.md).
+
+The Flatpak build can't download crates itself, so `build-aux/flatpak/cargo-sources.json` lists them. Whenever `Cargo.lock` changes, regenerate it with [flatpak-cargo-generator](https://github.com/flatpak/flatpak-builder-tools/tree/master/cargo), which needs `python3-aiohttp` and `python3-tomlkit`:
+
+```sh
+python3 flatpak-cargo-generator.py Cargo.lock -o build-aux/flatpak/cargo-sources.json
+```
+
 ## Usage
 
 ```sh

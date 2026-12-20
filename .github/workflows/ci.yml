@@ -35,3 +35,23 @@ jobs:
 
       - name: Test
         run: cargo test --workspace --locked
+
+  flatpak:
+    name: Flatpak
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-50
+      # flatpak-builder sandboxes each build step, which needs more than a container allows by
+      # default.
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          manifest-path: build-aux/flatpak/io.github.jdoiron94.Tidepool.yml
+          bundle: tidepool.flatpak
+          # Outside the folders the manifest copies the checkout from.
+          build-dir: _flatpak/app
+          repo-dir: _flatpak/repo
+          cache-key: flatpak-builder-${{ github.sha }}

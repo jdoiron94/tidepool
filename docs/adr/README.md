@@ -20,3 +20,4 @@ A record's status is Proposed, Accepted or Superseded. Accepted records are not 
 | [0012](0012-file-name-templates-and-formats.md) | Captures are named from a template and saved as PNG, JPEG or WebP | Accepted |
 | [0013](0013-capture-history.md) | Captures are kept in a SQLite history, shown in the main window | Accepted |
 | [0014](0014-workflows-and-hotkeys.md) | Workflows live in the config file, and hotkeys go through the GlobalShortcuts portal | Accepted |
+| [0015](0015-flatpak-sandbox.md) | The Flatpak asks for Wayland, the GPU, the network and the Pictures folder | Accepted |
