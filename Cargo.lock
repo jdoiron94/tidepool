@@ -3056,7 +3056,7 @@ dependencies = [
 
 [[package]]
 name = "tidepool"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -3082,7 +3082,7 @@ dependencies = [
 
 [[package]]
 name = "tidepool-capture"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "ashpd",
  "image",
@@ -3096,7 +3096,7 @@ dependencies = [
 
 [[package]]
 name = "tidepool-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "getrandom 0.4.3",
  "image",

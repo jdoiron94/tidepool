@@ -37,6 +37,14 @@
     <color type="primary" scheme_preference="dark">#6b2f4f</color>
   </branding>
 
+  <releases>
+    <release version="1.0.0" date="2026-12-21">
+      <description>
+        <p>The first release.</p>
+      </description>
+    </release>
+  </releases>
+
   <content_rating type="oars-1.1" />
   <supports>
     <control>pointing</control>
