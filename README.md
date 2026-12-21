@@ -2,6 +2,8 @@
 
 A screenshot utility for GNOME. Capture a region, a window or a whole screen, then save it, upload it to your preferred image hosts, or both, with the image or link copied to your clipboard.
 
+![Tidepool's menu in the top bar opens the History window, then runs the monitor-save workflow: the screen flashes, a notification says the screenshot was saved, and the capture appears in History.](docs/demo.gif)
+
 > **Status:** early development. Region, window, monitor and whole-desktop capture work on GNOME through the desktop portal, with a magnifier for placing a region's corners. Each capture is saved to `~/Pictures/Tidepool` as PNG, JPEG or WebP, named from a template, and copied to the clipboard, or uploaded and its link copied, through a custom HTTP uploader or to S3-compatible storage. A notification shows how each capture went, the main window keeps a history of captures and their links, and a Preferences window sets the save folder, file name, format, notifications, region confirmation, workflows and the uploader list. Hotkeys run workflows through the desktop's global shortcuts, and while they keep Tidepool running, an icon in the top bar runs workflows and opens its windows.
 
 ## Planned features
