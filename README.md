@@ -11,7 +11,7 @@ A screenshot utility for GNOME. Capture a region, a window or a whole screen, th
 - Local saving with filename templates and PNG, JPEG or WebP output
 - Uploads to a prioritized list of hosts with automatic fallback: custom HTTP uploaders (ShareX `.sxcu` compatible) and S3-compatible storage such as AWS S3, Cloudflare R2, Backblaze B2 and MinIO
 - Hotkeys that run workflows, such as "select a region, upload it, copy the link"
-- A preview window, upload history, notifications, a tray icon, and a CLI and D-Bus interface for scripting
+- Upload history, notifications, a tray icon, and a CLI for scripting
 
 The full scope is in [docs/features.md](docs/features.md), and the reasoning behind the design is in the [decision records](docs/adr/README.md).
 

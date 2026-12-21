@@ -25,5 +25,6 @@ Out of scope:
 ## Consequences
 
 - The preview window only displays the capture and sends it on: Save, Upload, Copy, Discard.
+  - Update 2026-12-20: there's no preview window in v1 ([ADR-0003](0003-hotkeys-run-workflows.md)'s update of 2026-12-20). The History window shows captures without editing tools.
 - The codebase stays focused on the Wayland capture and upload problems, which are the project's distinctive parts.
 - Users who want to edit captures need another app.

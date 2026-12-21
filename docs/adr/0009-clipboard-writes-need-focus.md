@@ -22,6 +22,7 @@ Two kinds of workflow are affected:
 ## Decision
 
 - **Copy as early as possible, while a Tidepool window still has focus.** For region captures, copy the image the moment the selection is confirmed, before the overlay closes. When the preview window is part of the workflow, copy while it is open.
+  - Update 2026-12-20: there's no preview window in v1 ([ADR-0003](0003-hotkeys-run-workflows.md)'s update of 2026-12-20), so copying never waits on one.
 - **Uploads.** The window that started the upload turns into a small "Uploading…" window. It keeps focus until the URL arrives, copies it, then closes. If it loses focus first, Tidepool shows a notification with a Copy URL button instead.
 - **Workflows with no Tidepool window on GNOME:**
   1. Open a minimal, undecorated flash window. As soon as it gains focus, copy and close it.

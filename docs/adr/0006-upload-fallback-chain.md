@@ -17,6 +17,7 @@ Image hosts go down, rate-limit, change their terms or block regions. An upload 
   - Imgur
   - Update 2026-12-01: Imgur no longer registers new API apps, so Tidepool can't ship a client ID of its own. Instead of an Imgur uploader type, [Setting up uploaders](../uploaders.md) gives an Imgur config for the custom HTTP uploader, for people who registered a client ID before Imgur stopped.
 - Planned after launch: Catbox, SFTP.
+  - Update 2026-12-20: neither is planned now. Catbox's API takes a multipart form and answers with the link as plain text, which the custom HTTP uploader already handles, and SFTP is dropped.
 - Credentials are stored in the system keyring through the Secret Service API, or the Secret portal when sandboxed. The config file never holds secrets.
 - Each history entry stores the provider's deletion link or key, so uploads can be removed later.
 

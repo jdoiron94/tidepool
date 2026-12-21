@@ -64,6 +64,8 @@ The preview step and the cursor option from ADR-0003, and running workflows from
 
 - Update 2026-12-20: the cursor option is dropped (ADR-0003's update of 2026-12-20).
 - Update 2026-12-20: the tray menu is built, shown while hotkeys keep Tidepool running ([ADR-0017](0017-tray-icon.md)).
+- Update 2026-12-20: running workflows over D-Bus is dropped ([ADR-0002](0002-resident-service-cli-dbus.md)'s update of 2026-12-20).
+- Update 2026-12-20: the preview step is dropped ([ADR-0003](0003-hotkeys-run-workflows.md)'s update of 2026-12-20).
 
 ## Still to verify
 

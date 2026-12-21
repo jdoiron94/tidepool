@@ -37,7 +37,7 @@ install_data(
   install_dir: datadir / 'licenses' / app_id,
 )
 
-# What software centres such as GNOME Software and Flathub show about Tidepool.
+# What software centres such as GNOME Software show about Tidepool.
 metainfo_file = configure_file(
   input: '@0@.metainfo.xml.in'.format(app_id),
   output: '@0@.metainfo.xml'.format(app_id),

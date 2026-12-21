@@ -15,6 +15,7 @@ ADRs 1 to 6 set these requirements for the stack:
 - Store secrets in the system keyring
 - Show a tray icon and desktop notifications
 - Ship as a Flatpak and an AUR package
+  - Update 2026-12-20: no AUR package is planned; see Build and packaging.
 
 GNOME is the primary target, so the UI should look native there. The project is also a portfolio piece.
 
@@ -39,6 +40,8 @@ GNOME is the primary target, so the UI should look native there. The project is 
 | Tray icon (StatusNotifierItem) | `ksni` |
 | Keyring: Secret Service, or the Secret portal inside Flatpak | `oo7` |
 
+Update 2026-12-20: there's no public D-Bus interface in v1 ([ADR-0002](0002-resident-service-cli-dbus.md)'s update of 2026-12-20). `zbus` still comes in through `ashpd` and `ksni`.
+
 ### Networking, storage and images
 
 | Need | Crate |
@@ -50,6 +53,8 @@ GNOME is the primary target, so the UI should look native there. The project is 
 | PNG and JPEG encoding | `image` |
 | Lossy WebP encoding | `webp` |
 | SFTP, after launch | `russh`, `russh-sftp` |
+
+Update 2026-12-20: SFTP is dropped ([ADR-0006](0006-upload-fallback-chain.md)'s update of 2026-12-20), so `russh` and `russh-sftp` aren't needed.
 
 ### Runtime model
 
@@ -72,6 +77,7 @@ A Cargo workspace with three crates:
 - App ID: `io.github.jdoiron94.Tidepool`.
 - The Flatpak uses the GNOME 50 runtime with the Rust SDK extension. Crate sources are vendored with `flatpak-cargo-generator`.
 - The AUR package builds natively with Meson.
+  - Update 2026-12-20: there won't be an AUR package. Tidepool ships as a Flatpak bundle on GitHub releases ([ADR-0015](0015-flatpak-sandbox.md)), and Meson still builds and installs it natively.
 
 ### Quality
 

@@ -15,12 +15,6 @@ GNOME 48 or later, on Wayland only ([ADR-0016](adr/0016-gnome-only.md)). It's th
 - Delay timer
 - Window capture goes through GNOME's window picker
 
-### Preview window
-
-- Shown after a capture when the workflow includes it
-- Actions: Save, Upload, Copy, Discard
-- No editing tools ([ADR-0005](adr/0005-no-editing-or-image-tools.md))
-
 ### Saving
 
 - Output folder and file name templates, such as `Tidepool_{date}_{time}` or `{mode}_{random}` ([ADR-0012](adr/0012-file-name-templates-and-formats.md))
@@ -37,7 +31,6 @@ See [ADR-0006](adr/0006-upload-fallback-chain.md).
 - Uploaded URL copied to the clipboard
 - Launch providers: custom HTTP uploader (with ShareX `.sxcu` import), S3-compatible storage
 - Imgur through the custom HTTP uploader, for users who already have a client ID (Imgur no longer registers API apps)
-- Planned after launch: Catbox, SFTP
 - Credentials stored in the system keyring, never in the config file
 - Deletion links saved so uploads can be removed later, and S3 uploads deleted from the history
 
@@ -45,7 +38,7 @@ See [ADR-0006](adr/0006-upload-fallback-chain.md).
 
 See [ADR-0003](adr/0003-hotkeys-run-workflows.md) and [ADR-0014](adr/0014-workflows-and-hotkeys.md).
 
-- Each hotkey runs a workflow: a capture mode followed by after-capture steps (preview, save, upload, copy, notify)
+- Each hotkey runs a workflow: a capture mode followed by after-capture steps (save, upload, copy, notify)
 - Global hotkeys through the GlobalShortcuts portal
 - A CLI command to run any workflow from scripts
 
@@ -62,20 +55,21 @@ See [ADR-0011](adr/0011-settings-window-edits-config-file.md).
 ### History and integration
 
 - History window: thumbnails, copy again, open, upload again, delete the remote copy ([ADR-0013](adr/0013-capture-history.md))
-- Desktop notifications with actions (Copy URL, Open, Delete)
+- Desktop notifications that open the image or link, with a button to show the file, copy the link again, retry a failed upload or copy an image that couldn't be copied
 - Tray icon while hotkeys keep Tidepool running, with a menu that runs workflows and opens History and Preferences. GNOME shows it through the AppIndicator extension ([ADR-0017](adr/0017-tray-icon.md))
-- CLI and D-Bus interface for scripting ([ADR-0002](adr/0002-resident-service-cli-dbus.md))
+- CLI for scripting ([ADR-0002](adr/0002-resident-service-cli-dbus.md))
 
 ### Project quality
 
 - Automated tests for capture backends and upload providers, with providers tested against a mock HTTP server
 - CI that lints, tests and builds the Flatpak on every pull request
-- Distribution through Flathub and the AUR
+- Distribution as a Flatpak bundle on GitHub releases
 - README with a demo GIF
 
 ## Out of scope
 
 - Image editing: annotations, redaction, cropping, undo/redo
+- A preview window to choose what happens to a capture, since the History window can copy, upload or remove a capture afterwards
 - OCR, QR and barcode decoding, color picker
 - Beautify effects: padding, backgrounds, shadows, rounded corners
 - Auto-redaction suggestions
@@ -83,4 +77,10 @@ See [ADR-0011](adr/0011-settings-window-edits-config-file.md).
 - Scrolling capture
 - Snapping the selection to window edges, since GNOME doesn't tell apps where windows are
 - Including the cursor in captures, since GNOME's Screenshot portal always leaves it out
+- Uploaders for a single host, such as Catbox, since the custom HTTP uploader covers them
+- SFTP uploads
+- Deleting an upload from its notification, since the History window does it
+- A public D-Bus interface for scripting, since the CLI covers it
+- Publishing on Flathub, whose rules refuse AI-written packaging and very new apps ([ADR-0015](adr/0015-flatpak-sandbox.md))
+- An AUR package, since Meson builds and installs Tidepool natively ([ADR-0007](adr/0007-rust-gtk4-libadwaita.md))
 - Desktops other than GNOME, such as KDE Plasma, Sway and Hyprland, and X11 ([ADR-0016](adr/0016-gnome-only.md))
