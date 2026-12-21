@@ -4,9 +4,7 @@ A screenshot utility for GNOME. Capture a region, a window or a whole screen, th
 
 ![Tidepool's menu in the top bar opens the History window, then runs the monitor-save workflow: the screen flashes, a notification says the screenshot was saved, and the capture appears in History.](docs/demo.gif)
 
-> **Status:** early development. Region, window, monitor and whole-desktop capture work on GNOME through the desktop portal, with a magnifier for placing a region's corners. Each capture is saved to `~/Pictures/Tidepool` as PNG, JPEG or WebP, named from a template, and copied to the clipboard, or uploaded and its link copied, through a custom HTTP uploader or to S3-compatible storage. A notification shows how each capture went, the main window keeps a history of captures and their links, and a Preferences window sets the save folder, file name, format, notifications, region confirmation, workflows and the uploader list. Hotkeys run workflows through the desktop's global shortcuts, and while they keep Tidepool running, an icon in the top bar runs workflows and opens its windows.
-
-## Planned features
+## Features
 
 - Region, window, single-monitor and all-monitor capture
 - Region selection over a frozen frame, with a magnifier and live size readout
@@ -20,6 +18,17 @@ The full scope is in [docs/features.md](docs/features.md), and the reasoning beh
 ## Supported desktops
 
 Tidepool supports GNOME 48 or later, on Wayland. GNOME is the only desktop it's developed and tested on, so KDE Plasma, Sway, Hyprland and other Wayland desktops aren't supported, and neither is X11. It may still start on another desktop that has the same portals. The reasons are in [ADR-0016](docs/adr/0016-gnome-only.md).
+
+## Installing
+
+Each [release](https://github.com/jdoiron94/tidepool/releases) has a Flatpak bundle for x86_64 PCs. Download it, add Flathub for the GNOME runtime it runs on, and install it:
+
+```sh
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak install --user tidepool-1.0.0-x86_64.flatpak
+```
+
+Then start Tidepool from the app grid. A bundle doesn't update itself, so check the releases for new versions. The Flatpak and a build from source share an app ID, so install only one of them; see [Flatpak](#flatpak).
 
 ## Building from source
 
@@ -38,7 +47,7 @@ Then build and run:
 cargo run -p tidepool
 ```
 
-### Installing
+### Installing with Meson
 
 `cargo run` is enough to try Tidepool, but GNOME only shows its notifications once its launcher is installed. Meson installs Tidepool with its launcher and the D-Bus service file that lets notification buttons start it:
 
