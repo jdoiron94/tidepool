@@ -21,7 +21,7 @@ use crate::{
     glib_text,
     history::{self, Change},
     history_row::TidepoolHistoryRow,
-    upload,
+    host_paths, upload,
 };
 
 mod imp {
@@ -192,6 +192,9 @@ impl TidepoolWindow {
                     row.set_thumbnail(None);
                     load_thumbnail(&row, entry.id);
                 }
+                if host_paths::unasked(&entry.path) {
+                    window.learn_path(entry.path.clone());
+                }
             }
         ));
         imp.list_view
@@ -329,6 +332,32 @@ impl TidepoolWindow {
         }
     }
 
+    /// Asks the document portal for the own path of the shared folder `path` is in, then shows
+    /// again the captures in it with that path.
+    fn learn_path(&self, path: std::path::PathBuf) {
+        let window = self.downgrade();
+        glib::spawn_future_local(async move {
+            if host_paths::learn(&path).await
+                && let Some(window) = window.upgrade()
+            {
+                window.refresh_shared();
+            }
+        });
+    }
+
+    /// Shows again each capture that's shown with another path than its own, after the document
+    /// portal gave the path of a folder it shares.
+    fn refresh_shared(&self) {
+        let store = self.entries();
+        for position in 0..store.n_items() {
+            if let Some(entry) = self.entry_at(position)
+                && host_paths::shown(&entry.path) != entry.path
+            {
+                store.splice(position, 1, &[glib::BoxedAnyObject::new(entry)]);
+            }
+        }
+    }
+
     fn take_out(&self, id: i64) {
         if let Some(position) = self.position(id) {
             self.entries().remove(position);
@@ -382,7 +411,8 @@ impl TidepoolWindow {
         if entry.path.exists() {
             Some(gio::File::for_path(&entry.path))
         } else {
-            self.toast(&format!("{} was moved or deleted", entry.path.display()));
+            let shown = host_paths::shown(&entry.path);
+            self.toast(&format!("{} was moved or deleted", shown.display()));
             None
         }
     }

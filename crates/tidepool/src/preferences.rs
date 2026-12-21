@@ -29,7 +29,7 @@ use tidepool_core::{
 use crate::{
     capture,
     config_file::{self, Naming},
-    glib_text,
+    glib_text, host_paths,
     hotkeys::{self, Status},
     runtime::runtime,
     uploader_form::UploaderForm,
@@ -496,10 +496,7 @@ impl TidepoolPreferences {
         let imp = self.imp();
         let general = &config.general;
         imp.loading.set(true);
-        imp.save_folder_row.set_subtitle(&glib_text(&display_path(
-            &config_file::save_folder(general),
-            &glib::home_dir(),
-        )));
+        self.show_save_folder(&config_file::save_folder(general));
         imp.reset_folder_button
             .set_visible(general.save_folder.is_some());
         // Text being typed is kept unless the file's name changed, so a reload made for another
@@ -1252,19 +1249,45 @@ impl TidepoolPreferences {
         }
     }
 
+    /// The folder captures are saved in, as the config shown says.
+    fn save_folder(&self) -> Option<PathBuf> {
+        self.imp()
+            .config
+            .borrow()
+            .as_ref()
+            .map(|config| config_file::save_folder(&config.general))
+    }
+
+    /// Shows `folder` as where captures are saved. A folder shared through the document portal is
+    /// shown with its own path once the portal gives it, if it's still the one chosen then.
+    fn show_save_folder(&self, folder: &Path) {
+        self.imp()
+            .save_folder_row
+            .set_subtitle(&glib_text(&display_path(
+                &host_paths::shown(folder),
+                &glib::home_dir(),
+            )));
+        if host_paths::unasked(folder) {
+            let dialog = self.downgrade();
+            let folder = folder.to_owned();
+            glib::spawn_future_local(async move {
+                if host_paths::learn(&folder).await
+                    && let Some(dialog) = dialog.upgrade()
+                    && dialog.save_folder().as_ref() == Some(&folder)
+                {
+                    dialog.show_save_folder(&folder);
+                }
+            });
+        }
+    }
+
     async fn choose_save_folder(&self) {
         let chooser = gtk::FileDialog::builder()
             .title("Choose a Save Folder")
             .accept_label("_Select")
             .modal(true)
             .build();
-        let current = self
-            .imp()
-            .config
-            .borrow()
-            .as_ref()
-            .map(|config| config_file::save_folder(&config.general));
-        if let Some(folder) = current.filter(|folder| folder.is_dir()) {
+        if let Some(folder) = self.save_folder().filter(|folder| folder.is_dir()) {
             chooser.set_initial_folder(Some(&gio::File::for_path(folder)));
         }
         let folder = match chooser.select_folder_future(self.window().as_ref()).await {

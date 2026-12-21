@@ -34,7 +34,7 @@ use crate::{
     clipboard::{Clipboard, Offer},
     config_file,
     flash::Flash,
-    glib_text, history, notify,
+    glib_text, history, host_paths, notify,
     runtime::runtime,
     selector::{self, CaptureOn},
     upload,
@@ -323,7 +323,7 @@ pub async fn capture(
         (Some(copied), None) => provide(copied, &encoded.bytes, app),
     };
     let path = save(&encoded, options.save_folder, stem).await?;
-    tracing::info!(path = %path.display(), "saved the capture");
+    tracing::info!(path = %host_paths::find(&path).await.display(), "saved the capture");
     let thumbnail = async { anyhow::Ok(thumbnailing.await??) }
         .await
         .inspect_err(|err| tracing::warn!("could not make a thumbnail for the history: {err:#}"))
@@ -749,7 +749,8 @@ pub fn run_for_command_line(
         notify::outcome(&app, &result, when);
         let status: u8 = match result {
             Ok(Outcome::Saved { path, left }) => {
-                cmdline.print_literal(&glib_text(&format!("{}\n", path.display())));
+                let shown = host_paths::find(&path).await;
+                cmdline.print_literal(&glib_text(&format!("{}\n", shown.display())));
                 report_copy(left);
                 0
             }
@@ -760,7 +761,8 @@ pub fn run_for_command_line(
             }) => {
                 // Only the link goes to standard output, so scripts can use it directly.
                 cmdline.print_literal(&format!("{}\n", success.uploaded.url));
-                tracing::info!(uploader = success.uploader, path = %path.display(), "uploaded");
+                let shown = host_paths::find(&path).await;
+                tracing::info!(uploader = success.uploader, path = %shown.display(), "uploaded");
                 match &success.uploaded.deletion {
                     Some(Deletion::Link(link)) => {
                         cmdline.printerr_literal(&format!("tidepool: delete it with {link}\n"));
@@ -773,7 +775,8 @@ pub fn run_for_command_line(
                 0
             }
             Ok(Outcome::UploadFailed { path, error, left }) => {
-                cmdline.print_literal(&glib_text(&format!("{}\n", path.display())));
+                let shown = host_paths::find(&path).await;
+                cmdline.print_literal(&glib_text(&format!("{}\n", shown.display())));
                 let fallback = match left {
                     Left::Image => "; the image was copied",
                     _ => "",

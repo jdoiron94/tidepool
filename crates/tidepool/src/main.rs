@@ -6,6 +6,7 @@ mod flash;
 mod form;
 mod history;
 mod history_row;
+mod host_paths;
 mod hotkeys;
 mod notify;
 mod preferences;

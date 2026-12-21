@@ -1,7 +1,7 @@
 //! A capture in the history window: its thumbnail, when and how it was taken, its link or file,
 //! a button that copies it and a menu of everything else that can be done with it.
 
-use std::cell::Cell;
+use std::{cell::Cell, path::Path};
 
 use adw::subclass::prelude::*;
 use gtk::{gdk, gio, glib, prelude::*};
@@ -10,7 +10,7 @@ use tidepool_core::{
     upload::Deletion,
 };
 
-use crate::{glib_text, history};
+use crate::{glib_text, history, host_paths};
 
 mod imp {
     use super::*;
@@ -87,7 +87,12 @@ impl TidepoolHistoryRow {
 
         let (status, tooltip, is_error) = match uploading {
             true => ("Uploading…".to_owned(), None, false),
-            false => status(entry, entry.path.exists(), history::keeps(&entry.path)),
+            false => status(
+                entry,
+                &host_paths::shown(&entry.path),
+                entry.path.exists(),
+                history::keeps(&entry.path),
+            ),
         };
         // A link is cut in the middle, keeping its host and file name; anything else at the end.
         imp.status.set_ellipsize(match entry.upload.url() {
@@ -158,14 +163,19 @@ fn mode_label(mode: &str) -> &str {
     }
 }
 
-/// The line about where a capture is: its link, its file, or what went wrong. `kept` is whether
-/// its image is only kept in the history. Returns the line, a tooltip with more, and whether it
-/// reports a problem.
-fn status(entry: &Entry, file_exists: bool, kept: bool) -> (String, Option<String>, bool) {
+/// The line about where a capture is: its link, its file, or what went wrong. `shown` is the
+/// path to show for its file, and `kept` is whether its image is only kept in the history.
+/// Returns the line, a tooltip with more, and whether it reports a problem.
+fn status(
+    entry: &Entry,
+    shown: &Path,
+    file_exists: bool,
+    kept: bool,
+) -> (String, Option<String>, bool) {
     let file = match kept {
         true => "Not saved, only kept here".to_owned(),
-        false => entry.path.file_name().map_or_else(
-            || entry.path.display().to_string(),
+        false => shown.file_name().map_or_else(
+            || shown.display().to_string(),
             |name| name.to_string_lossy().into_owned(),
         ),
     };
@@ -178,15 +188,15 @@ fn status(entry: &Entry, file_exists: bool, kept: bool) -> (String, Option<Strin
         Upload::Failed { error } => (format!("Upload failed: {error}"), Some(error.clone()), true),
         _ if !file_exists => (
             "The file was moved or deleted".to_owned(),
-            Some(entry.path.display().to_string()),
+            Some(shown.display().to_string()),
             true,
         ),
         Upload::Deleted { uploader, .. } => (
             format!("{file} · upload deleted from {uploader}"),
-            Some(entry.path.display().to_string()),
+            Some(shown.display().to_string()),
             false,
         ),
-        Upload::None => (file, Some(entry.path.display().to_string()), false),
+        Upload::None => (file, Some(shown.display().to_string()), false),
     }
 }
 
@@ -254,6 +264,11 @@ mod tests {
         }
     }
 
+    /// The path shown for the file of an `entry`.
+    fn a_png() -> &'static Path {
+        Path::new("/shots/a.png")
+    }
+
     #[test]
     fn the_status_shows_the_link_the_file_or_the_problem() {
         let uploaded = entry(Upload::Uploaded {
@@ -261,13 +276,16 @@ mod tests {
             url: "https://i.example/a.png".to_owned(),
             deletion: None,
         });
-        assert_eq!(status(&uploaded, false, false).0, "https://i.example/a.png");
+        assert_eq!(
+            status(&uploaded, a_png(), false, false).0,
+            "https://i.example/a.png"
+        );
 
         let failed = entry(Upload::Failed {
             error: "offline".to_owned(),
         });
         assert_eq!(
-            status(&failed, true, false),
+            status(&failed, a_png(), true, false),
             (
                 "Upload failed: offline".to_owned(),
                 Some("offline".to_owned()),
@@ -275,12 +293,15 @@ mod tests {
             )
         );
 
-        assert_eq!(status(&entry(Upload::None), true, false).0, "a.png");
         assert_eq!(
-            status(&entry(Upload::None), true, true).0,
+            status(&entry(Upload::None), a_png(), true, false).0,
+            "a.png"
+        );
+        assert_eq!(
+            status(&entry(Upload::None), a_png(), true, true).0,
             "Not saved, only kept here"
         );
-        let missing = status(&entry(Upload::None), false, false);
+        let missing = status(&entry(Upload::None), a_png(), false, false);
         assert_eq!(missing.0, "The file was moved or deleted");
         assert!(missing.2);
 
@@ -289,8 +310,29 @@ mod tests {
             url: "https://i.example/a.png".to_owned(),
         });
         assert_eq!(
-            status(&deleted, true, false).0,
+            status(&deleted, a_png(), true, false).0,
             "a.png · upload deleted from host"
+        );
+    }
+
+    #[test]
+    fn the_status_shows_the_path_it_is_given() {
+        // Such as a shared folder's own path, for a capture saved in it through the document
+        // portal.
+        let mut saved = entry(Upload::None);
+        saved.path = PathBuf::from("/run/user/1000/doc/5434dcf5/Shots/b.png");
+        let shown = Path::new("/home/me/Shots/b.png");
+        assert_eq!(
+            status(&saved, shown, true, false),
+            (
+                "b.png".to_owned(),
+                Some("/home/me/Shots/b.png".to_owned()),
+                false
+            )
+        );
+        assert_eq!(
+            status(&saved, shown, false, false).1.as_deref(),
+            Some("/home/me/Shots/b.png")
         );
     }
 
