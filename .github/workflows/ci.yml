@@ -3,6 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
+    # A version tag, such as v1.0.0, also drafts a release (the release job below).
+    tags: ['v*']
   pull_request:
 
 jobs:
@@ -55,3 +57,39 @@ jobs:
           build-dir: _flatpak/app
           repo-dir: _flatpak/repo
           cache-key: flatpak-builder-${{ github.sha }}
+
+  release:
+    name: Draft a release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check, flatpak]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check the tag against the version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -qx "version = \"$version\"" Cargo.toml \
+            || { echo "::error::Cargo.toml's version isn't $version"; exit 1; }
+          grep -q "^  version: '$version',$" meson.build \
+            || { echo "::error::meson.build's version isn't $version"; exit 1; }
+          grep -q "<release version=\"$version\"" data/io.github.jdoiron94.Tidepool.metainfo.xml.in \
+            || { echo "::error::The metainfo has no release entry for $version"; exit 1; }
+
+      # The flatpak job's bundle, built with Flathub as its runtime repo.
+      - uses: actions/download-artifact@v5
+        with:
+          name: tidepool-x86_64.flatpak
+
+      # A draft, so nothing is public until it's published on github.com.
+      - name: Create a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          bundle="tidepool-$version-x86_64.flatpak"
+          mv tidepool.flatpak "$bundle"
+          gh release create "$GITHUB_REF_NAME" "$bundle" --draft --verify-tag \
+            --title "Tidepool $version" --generate-notes
