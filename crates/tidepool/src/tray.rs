@@ -8,11 +8,15 @@
 //! `ksni` serves the item on the Tokio runtime. It registers the connection's unique name rather
 //! than owning a name of its own, so the Flatpak only needs to talk to the watcher. A click in the
 //! menu is sent to the main thread, which runs the workflow or opens a window.
+//!
+//! Before each click, the extension gives Tidepool an activation token, and GNOME counts the click
+//! as launching Tidepool until a window uses that token. The next window Tidepool opens does, so it
+//! gets keyboard focus, which a copy needs (ADR-0009), and GNOME knows the launch is done.
 
 use std::{cell::RefCell, time::Duration};
 
 use adw::prelude::*;
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
 use ksni::{MenuItem, OfflineReason, TrayMethods as _, menu::StandardItem};
 use tokio::sync::{mpsc, watch};
 
@@ -36,7 +40,8 @@ enum Choice {
 struct Item {
     /// The names of the workflows the menu runs.
     workflows: Vec<String>,
-    chosen: mpsc::UnboundedSender<Choice>,
+    /// Each click's choice, with its activation token if it came with one.
+    chosen: mpsc::UnboundedSender<(Choice, Option<String>)>,
 }
 
 impl ksni::Tray for Item {
@@ -63,7 +68,8 @@ impl ksni::Tray for Item {
                 Some((label, choice)) => StandardItem {
                     label,
                     activate: Box::new(move |item: &mut Self| {
-                        let _ = item.chosen.send(choice.clone());
+                        let token = ksni::current_xdg_activation_token();
+                        let _ = item.chosen.send((choice.clone(), token));
                     }),
                     ..Default::default()
                 }
@@ -147,9 +153,9 @@ fn start(app: &adw::Application) {
     runtime().spawn(serve(watching, chosen));
     let app = app.downgrade();
     glib::spawn_future_local(async move {
-        while let Some(choice) = choices.recv().await {
+        while let Some((choice, token)) = choices.recv().await {
             let Some(app) = app.upgrade() else { return };
-            choose(&app, choice);
+            choose(&app, choice, token);
         }
     });
 }
@@ -177,8 +183,17 @@ fn refresh() {
     });
 }
 
-fn choose(app: &adw::Application, choice: Choice) {
-    tracing::debug!(?choice, "chosen from the tray's menu");
+fn choose(app: &adw::Application, choice: Choice, token: Option<String>) {
+    tracing::debug!(
+        ?choice,
+        token = token.is_some(),
+        "chosen from the tray's menu"
+    );
+    if choice != Choice::Quit
+        && let Some(token) = token
+    {
+        use_for_next_window(&token);
+    }
     match choice {
         Choice::Workflow(name) => capture::run_in_background(app, &name, MENU_CLOSING),
         Choice::History => app.activate(),
@@ -187,11 +202,23 @@ fn choose(app: &adw::Application, choice: Choice) {
     }
 }
 
+/// Has the next window Tidepool presents use `token`: the History or Preferences window, the
+/// region selector, or the flash window a copy opens. GTK uses a token it's given this way, as it
+/// does an action's, and drops it once a window has used it.
+#[allow(deprecated)]
+fn use_for_next_window(token: &str) {
+    if let Some(display) = gdk::Display::default()
+        .and_then(|display| display.downcast::<gdk_wayland::WaylandDisplay>().ok())
+    {
+        display.set_startup_notification_id(token);
+    }
+}
+
 /// Serves the item while `wanted` holds the workflows for its menu, and takes it away while it
 /// holds `None`.
 async fn serve(
     mut wanted: watch::Receiver<Option<Vec<String>>>,
-    chosen: mpsc::UnboundedSender<Choice>,
+    chosen: mpsc::UnboundedSender<(Choice, Option<String>)>,
 ) {
     loop {
         let Ok(workflows) = wanted
