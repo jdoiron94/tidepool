@@ -139,6 +139,9 @@ fn main() -> glib::ExitCode {
         gio::ActionEntry::builder("preferences")
             .activate(|app: &adw::Application, _, _| show_preferences(app))
             .build(),
+        gio::ActionEntry::builder("about")
+            .activate(|app: &adw::Application, _, _| show_about(app))
+            .build(),
         gio::ActionEntry::builder("quit")
             .activate(|app: &adw::Application, _, _| app.quit())
             .build(),
@@ -203,6 +206,48 @@ fn show_preferences(app: &adw::Application) {
         .is_some_and(|dialog| dialog.is::<TidepoolPreferences>());
     if !open {
         TidepoolPreferences::new().present(Some(&window));
+    }
+}
+
+/// Opens the About dialog, with Tidepool's version, over the main window.
+fn show_about(app: &adw::Application) {
+    let window = present_main_window(app);
+    let dialog = adw::AboutDialog::builder()
+        .application_name("Tidepool")
+        .application_icon(APP_ID)
+        .version(env!("CARGO_PKG_VERSION"))
+        .website(env!("CARGO_PKG_REPOSITORY"))
+        .issue_url(concat!(env!("CARGO_PKG_REPOSITORY"), "/issues"))
+        .license_type(gtk::License::Gpl30)
+        .build();
+    make_legal_text_unselectable(&dialog);
+    dialog.present(Some(&window));
+}
+
+/// libadwaita makes the text on the About dialog's Legal page selectable, so it takes the focus
+/// when the page opens and shows a text cursor, as if it could be edited. Its link still works
+/// once it isn't selectable. If a later libadwaita lays the dialog out differently, the text
+/// stays as it was.
+fn make_legal_text_unselectable(dialog: &adw::AboutDialog) {
+    let Some(legal) = dialog
+        .child()
+        .and_downcast::<adw::ToastOverlay>()
+        .and_then(|overlay| overlay.child())
+        .and_downcast::<adw::NavigationView>()
+        .and_then(|view| view.find_page("legal"))
+    else {
+        return;
+    };
+    let mut widgets = vec![legal.upcast::<gtk::Widget>()];
+    while let Some(widget) = widgets.pop() {
+        if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+            label.set_selectable(false);
+        }
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            widgets.push(widget);
+        }
     }
 }
 
